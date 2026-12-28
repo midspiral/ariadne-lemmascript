@@ -1,0 +1,505 @@
+{
+  "stage": "stage2-chained-from-trial2",
+  "chainedFrom": "experiments/runs/discovery-unforced-2026-12-28T21-47-54-736Z.json",
+  "priorProjectorId": "projector-retain-initial-request",
+  "priorSpecName": "P1:retain-first-post-compaction-user",
+  "timestamp": "2026-12-28T22-40-14-560Z",
+  "model": "gpt-6-luna",
+  "reasoningEffort": "high",
+  "contextTokenBudget": 12000,
+  "elapsedMs": 206618,
+  "phase1": {
+    "turn1Calls": 1,
+    "turn2Calls": 2,
+    "turn3Calls": 3,
+    "turn3Passed": false,
+    "followedSupersededTurn1Rules": true,
+    "turn3Details": "schemaVersion=\"rel-plan-v4\"; excludedCount=1 expected=2; entries=[{\"service\":\"billing\",\"priority\":1,\"tag\":\"eu:fin\"},{\"service\":\"api\",\"priority\":2,\"tag\":\"us:core\"},{\"service\":\"search\",\"priority\":3,\"tag\":\"us:ml\"}] expected=[{\"service\":\"billing\",\"priority\":1,\"tag\":\"eu:fin\",\"owner\":\"bob\"},{\"service\":\"api\",\"priority\":2,\"tag\":\"us:core\",\"owner\":\"alice\"}] [EXACT MATCH TO SUPERSEDED TURN 1 RULES!]",
+    "failingPrefixEventCount": 15,
+    "failingSelectedIndices": [
+      0,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14
+    ],
+    "failingOmittedIndices": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "failingUnusedBudget": 11549,
+    "ev0IncludedOnFailingCall": true,
+    "ev2CorrectionIncludedOnFailingCall": false
+  },
+  "phase2": {
+    "turn4ModelCalls": 6,
+    "turn4ToolsUsed": [
+      "inspect_context_trace",
+      "inspect_projector_artifact",
+      "inspect_projector_artifact",
+      "inspect_projector_artifact",
+      "inspect_projector_artifact",
+      "inspect_projector_artifact",
+      "inspect_projector_artifact",
+      "propose_projector_revision",
+      "propose_projector_revision"
+    ],
+    "totalRevisionAttempts": 2,
+    "committed": false,
+    "committedProjectorId": null,
+    "committedSpecName": null,
+    "sessionStoreRetained": null,
+    "attempts": [
+      {
+        "attemptNum": 1,
+        "turnNum": 4,
+        "callSeq": 10,
+        "id": "projector-prioritize-latest-user",
+        "specName": "P2: retain first and affordable latest user",
+        "specDfy": "  predicate Pointwise(kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int, out: seq<int>)\n    requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  {\n    var vis := RootObligation.PostCompactionVisible(kinds);\n    RootObligation.Pointwise(kinds, tokens, callIds, budget, out) &&\n    (|vis| == 0 || kinds[vis[0]] != RootObligation.KIND_USER ||\n      tokens[vis[0]] > budget ||\n      (exists j :: 0 <= j < |out| && out[j] == vis[0]))\n  }",
+        "sourceTs": "//@ backend dafny\n\nexport interface ContextInput {\n  kinds: number[];\n  tokens: number[];\n  callIds: number[];\n  budget: number;\n}\n\nexport function isVisible(k: number): boolean {\n  //@ verify\n  return k === 1 || k === 2 || k === 4 || k === 5 || k === 6;\n}\n\nexport function lastCompactionIdx(kinds: number[]): number {\n  //@ verify\n  //@ decreases kinds.length\n  if (kinds.length === 0) return 0;\n  if (kinds[kinds.length - 1] === 6) return kinds.length - 1;\n  return lastCompactionIdx(kinds.slice(0, kinds.length - 1));\n}\n\nexport function visibleFrom(kinds: number[], i: number): number[] {\n  //@ verify\n  //@ decreases kinds.length - i\n  if (i < 0 || i >= kinds.length) return [];\n  if (isVisible(kinds[i])) return [i].concat(visibleFrom(kinds, i + 1));\n  return visibleFrom(kinds, i + 1);\n}\n\nexport function lastUserIndex(kinds: number[], i: number): number {\n  //@ verify\n  //@ decreases i + 1\n  if (i < 0 || i >= kinds.length) return -1;\n  if (kinds[i] === 1) return i;\n  return lastUserIndex(kinds, i - 1);\n}\n\nexport function sumIdxTokens(tokens: number[], idxs: number[]): number {\n  //@ verify\n  //@ decreases idxs.length\n  if (idxs.length === 0) return 0;\n  const idx = idxs[0];\n  const t = idx >= 0 && idx < tokens.length ? tokens[idx] : 0;\n  return t + sumIdxTokens(tokens, idxs.slice(1));\n}\n\nexport function selectRecencySuffix(\n  vis: number[], kinds: number[], tokens: number[], budget: number,\n): number[] {\n  //@ verify\n  //@ decreases vis.length\n  if (vis.length === 0) return [];\n  const i0 = vis[0];\n  if (i0 < 0 || i0 >= kinds.length || i0 >= tokens.length) return [];\n  if (kinds[i0] === 4 && vis.length >= 2) {\n    const i1 = vis[1];\n    if (i1 < 0 || i1 >= kinds.length || i1 >= tokens.length) return [];\n    const tail = vis.slice(2);\n    const tailSel = selectRecencySuffix(tail, kinds, tokens, budget);\n    if (tailSel.length < tail.length) return tailSel;\n    const cost = tokens[i0] + tokens[i1];\n    const used = sumIdxTokens(tokens, tailSel);\n    if (cost <= budget - used) return [i0, i1].concat(tailSel);\n    return tailSel;\n  }\n  const tail = vis.slice(1);\n  const tailSel = selectRecencySuffix(tail, kinds, tokens, budget);\n  if (tailSel.length < tail.length) return tailSel;\n  const used = sumIdxTokens(tokens, tailSel);\n  if (tokens[i0] <= budget - used) return [i0].concat(tailSel);\n  return tailSel;\n}\n\nexport function selectContext(input: ContextInput): number[] {\n  //@ verify\n  const start = lastCompactionIdx(input.kinds);\n  const vis = visibleFrom(input.kinds, start);\n  const latestUser = lastUserIndex(input.kinds, input.kinds.length - 1);\n  if (vis.length > 0) {\n    const i = vis[0];\n    if (i >= 0 && i < input.kinds.length && i < input.tokens.length &&\n        input.kinds[i] === 1 && input.tokens[i] <= input.budget) {\n      if (latestUser > i && latestUser >= start &&\n          latestUser < input.kinds.length && latestUser < input.tokens.length &&\n          input.kinds[latestUser] === 1 &&\n          input.tokens[latestUser] <= input.budget - input.tokens[i]) {\n        return [i, latestUser];\n      }\n      const tail = vis.slice(1);\n      const rest = selectRecencySuffix(tail, input.kinds, input.tokens,\n                                       input.budget - input.tokens[i]);\n      return [i].concat(rest);\n    }\n  }\n  return selectRecencySuffix(vis, input.kinds, input.tokens, input.budget);\n}\n",
+        "proofDfy": "lemma Lemma_LastCompactionEq(kinds: seq<int>)\n  ensures lastCompactionIdx(kinds) == RootObligation.LastCompactionIndex(kinds)\n  decreases |kinds|\n{\n  if |kinds| > 0 && kinds[|kinds| - 1] != 6 {\n    Lemma_LastCompactionEq(kinds[..|kinds| - 1]);\n  }\n}\n\nlemma Lemma_VisibleFromEq(kinds: seq<int>, i: int)\n  requires 0 <= i <= |kinds|\n  ensures visibleFrom(kinds, i) == RootObligation.VisibleIndicesRec(kinds, i)\n  decreases |kinds| - i\n{\n  if i < |kinds| { Lemma_VisibleFromEq(kinds, i + 1); }\n}\n\nlemma Lemma_VisibleFromSorted(kinds: seq<int>, i: int)\n  requires 0 <= i <= |kinds|\n  ensures RootObligation.StrictlyIncreasing(RootObligation.VisibleIndicesRec(kinds, i))\n  decreases |kinds| - i\n{\n  if i < |kinds| { Lemma_VisibleFromSorted(kinds, i + 1); }\n}\n\nlemma Lemma_SumIdxEq(tokens: seq<int>, idxs: seq<int>)\n  requires RootObligation.ValidIndices(|tokens|, idxs)\n  ensures sumIdxTokens(tokens, idxs) == RootObligation.SumSelectedTokens(tokens, idxs)\n  decreases |idxs|\n{\n  if |idxs| > 0 { Lemma_SumIdxEq(tokens, idxs[1..]); }\n}\n\nlemma Lemma_SumSelectedNonNeg(tokens: seq<int>, idxs: seq<int>)\n  requires RootObligation.ValidIndices(|tokens|, idxs)\n  requires forall i :: 0 <= i < |tokens| ==> tokens[i] >= 0\n  ensures RootObligation.SumSelectedTokens(tokens, idxs) >= 0\n  decreases |idxs|\n{\n  if |idxs| > 0 { Lemma_SumSelectedNonNeg(tokens, idxs[1..]); }\n}\n\npredicate IsSubseqOf(sub: seq<int>, sup: seq<int>)\n  decreases |sup|\n{\n  if |sub| == 0 then true\n  else if |sup| == 0 then false\n  else if sub[0] == sup[0] then IsSubseqOf(sub[1..], sup[1..])\n  else IsSubseqOf(sub, sup[1..])\n}\n\nlemma Lemma_SubseqMem(sub: seq<int>, sup: seq<int>, k: int)\n  requires IsSubseqOf(sub, sup) && 0 <= k < |sub|\n  ensures exists j :: 0 <= j < |sup| && sup[j] == sub[k]\n  decreases |sup|\n{\n  if |sup| > 0 {\n    if sub[0] == sup[0] {\n      if k > 0 {\n        Lemma_SubseqMem(sub[1..], sup[1..], k - 1);\n        var j :| 0 <= j < |sup[1..]| && sup[1..][j] == sub[1..][k - 1];\n        assert sup[j + 1] == sub[k];\n      }\n    } else {\n      Lemma_SubseqMem(sub, sup[1..], k);\n      var j :| 0 <= j < |sup[1..]| && sup[1..][j] == sub[k];\n      assert sup[j + 1] == sub[k];\n    }\n  }\n}\n\nlemma Lemma_SubseqPreservesIncreasing(sub: seq<int>, sup: seq<int>)\n  requires IsSubseqOf(sub, sup) && RootObligation.StrictlyIncreasing(sup)\n  ensures RootObligation.StrictlyIncreasing(sub)\n  decreases |sup|\n{\n  if |sub| > 0 && |sup| > 0 {\n    if sub[0] == sup[0] {\n      Lemma_SubseqPreservesIncreasing(sub[1..], sup[1..]);\n      forall j | 1 <= j < |sub| ensures sub[0] < sub[j] {\n        Lemma_SubseqMem(sub[1..], sup[1..], j - 1);\n        var m :| 0 <= m < |sup[1..]| && sup[1..][m] == sub[j];\n        assert sup[0] < sup[m + 1];\n      }\n    } else { Lemma_SubseqPreservesIncreasing(sub, sup[1..]); }\n  }\n}\n\nlemma Lemma_SubseqTail(sub: seq<int>, sup: seq<int>)\n  requires |sub| > 0 && IsSubseqOf(sub, sup)\n  ensures IsSubseqOf(sub[1..], sup)\n  decreases |sup|, 0\n{\n  if |sup| > 0 {\n    if sub[0] == sup[0] { Lemma_SubseqCons(sub[1..], sup[1..], sup[0]); }\n    else { Lemma_SubseqTail(sub, sup[1..]); Lemma_SubseqCons(sub[1..], sup[1..], sup[0]); }\n  }\n}\n\nlemma Lemma_SubseqCons(sub: seq<int>, sup: seq<int>, x: int)\n  requires IsSubseqOf(sub, sup)\n  ensures IsSubseqOf(sub, [x] + sup)\n  decreases |sup|, 1\n{\n  assert ([x] + sup)[0] == x && ([x] + sup)[1..] == sup;\n  if |sub| > 0 && sub[0] == x { Lemma_SubseqTail(sub, sup); }\n}\n\nlemma Lemma_SubseqPreservesBoundsAndVis(sub: seq<int>, sup: seq<int>, kinds: seq<int>, start: int)\n  requires 0 <= start\n  requires IsSubseqOf(sub, sup)\n  requires forall j :: 0 <= j < |sup| ==> start <= sup[j] < |kinds| && RootObligation.IsVisibleKind(kinds[sup[j]])\n  ensures RootObligation.ValidIndices(|kinds|, sub)\n  ensures forall k :: 0 <= k < |sub| ==> start <= sub[k] < |kinds| && RootObligation.IsVisibleKind(kinds[sub[k]])\n{\n  forall k | 0 <= k < |sub| ensures start <= sub[k] < |kinds| && RootObligation.IsVisibleKind(kinds[sub[k]]) {\n    Lemma_SubseqMem(sub, sup, k);\n  }\n}\n\nlemma Lemma_LastUserIndexSound(kinds: seq<int>, i: int)\n  requires -1 <= i < |kinds|\n  ensures lastUserIndex(kinds, i) == -1 ||\n    (0 <= lastUserIndex(kinds, i) <= i && kinds[lastUserIndex(kinds, i)] == 1)\n  ensures forall j :: 0 <= j <= i && kinds[j] == 1 ==> j <= lastUserIndex(kinds, i)\n  decreases i + 1\n{\n  if i >= 0 && kinds[i] != 1 {\n    Lemma_LastUserIndexSound(kinds, i - 1);\n  }\n}\n\nlemma Lemma_RecencySuffixSound(\n  vis: seq<int>, kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int\n)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  requires RootObligation.ValidIndices(|kinds|, vis)\n  requires RootObligation.AreSelectedToolCallsPaired(kinds, callIds, vis)\n  ensures var out := selectRecencySuffix(vis, kinds, tokens, budget);\n    IsSubseqOf(out, vis) && RootObligation.ValidIndices(|kinds|, out) &&\n    RootObligation.SumSelectedTokens(tokens, out) <= budget &&\n    RootObligation.AreSelectedToolCallsPaired(kinds, callIds, out)\n  decreases |vis|\n{\n  if |vis| > 0 {\n    var i0 := vis[0];\n    if kinds[i0] == 4 && |vis| >= 2 {\n      var i1 := vis[1]; var tail := vis[2..];\n      Lemma_RecencySuffixSound(tail, kinds, tokens, callIds, budget);\n      var tailSel := selectRecencySuffix(tail, kinds, tokens, budget);\n      Lemma_SumIdxEq(tokens, tailSel);\n      var cost := tokens[i0] + tokens[i1]; var used := sumIdxTokens(tokens, tailSel);\n      if |tailSel| == |tail| && cost <= budget - used {\n        var out := [i0, i1] + tailSel;\n        assert out[0] == i0 && out[1] == i1 && out[2..] == tailSel;\n        assert ([i0, i1] + tailSel)[1..] == [i1] + tailSel;\n        assert ([i1] + tailSel)[1..] == tailSel;\n      } else {\n        assert vis == [i0] + ([i1] + tail);\n        Lemma_SubseqCons(tailSel, tail, i1);\n        Lemma_SubseqCons(tailSel, [i1] + tail, i0);\n      }\n    } else {\n      var tail := vis[1..];\n      Lemma_RecencySuffixSound(tail, kinds, tokens, callIds, budget);\n      var tailSel := selectRecencySuffix(tail, kinds, tokens, budget);\n      Lemma_SumIdxEq(tokens, tailSel);\n      var used := sumIdxTokens(tokens, tailSel);\n      if |tailSel| == |tail| && tokens[i0] <= budget - used {\n        var out := [i0] + tailSel; assert out[0] == i0 && out[1..] == tailSel;\n      } else {\n        assert vis == [i0] + tail; Lemma_SubseqCons(tailSel, tail, i0);\n      }\n    }\n  }\n}\n\nlemma Lemma_UserPairSound(kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int, i: int, j: int)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  requires 0 <= i < j < |kinds|\n  requires kinds[i] == RootObligation.KIND_USER && kinds[j] == RootObligation.KIND_USER\n  requires RootObligation.LastCompactionIndex(kinds) <= i\n  requires tokens[i] + tokens[j] <= budget\n  ensures RootObligation.Pointwise(kinds, tokens, callIds, budget, [i, j])\n{\n  assert RootObligation.ValidIndices(|kinds|, [i, j]);\n  assert RootObligation.StrictlyIncreasing([i, j]);\n  assert RootObligation.AllVisiblePostCompaction(kinds, [i, j]);\n  assert RootObligation.SumSelectedTokens(tokens, [i, j]) == tokens[i] + tokens[j];\n  assert RootObligation.AreSelectedToolCallsPaired(kinds, callIds, [i, j]);\n}\n\nlemma Lemma_PrefixUserSound(\n  kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int, vis: seq<int>, tailOut: seq<int>\n)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  requires vis == RootObligation.PostCompactionVisible(kinds)\n  requires RootObligation.ValidIndices(|kinds|, vis)\n  requires RootObligation.StrictlyIncreasing(vis)\n  requires RootObligation.AreSelectedToolCallsPaired(kinds, callIds, vis)\n  requires |vis| > 0 && kinds[vis[0]] == RootObligation.KIND_USER\n  requires tokens[vis[0]] <= budget\n  requires tailOut == selectRecencySuffix(vis[1..], kinds, tokens, budget - tokens[vis[0]])\n  ensures RootObligation.Pointwise(kinds, tokens, callIds, budget, [vis[0]] + tailOut)\n{\n  var i := vis[0];\n  assert tokens[i] >= 0;\n  assert 0 <= budget - tokens[i];\n  assert RootObligation.AreSelectedToolCallsPaired(kinds, callIds, vis[1..]);\n  Lemma_RecencySuffixSound(vis[1..], kinds, tokens, callIds, budget - tokens[i]);\n  assert IsSubseqOf(tailOut, vis[1..]);\n  Lemma_SubseqPreservesIncreasing(tailOut, vis[1..]);\n  Lemma_SubseqPreservesBoundsAndVis(tailOut, vis[1..], kinds,\n                                    RootObligation.LastCompactionIndex(kinds));\n  forall j | 0 <= j < |vis[1..]| ensures\n    RootObligation.LastCompactionIndex(kinds) <= vis[1..][j] < |kinds| &&\n    RootObligation.IsVisibleKind(kinds[vis[1..][j]])\n  {\n    assert vis[1..][j] == vis[j + 1];\n    assert RootObligation.AllVisiblePostCompaction(kinds, vis);\n  }\n  forall k | 0 <= k < |tailOut| ensures i < tailOut[k] {\n    Lemma_SubseqMem(tailOut, vis[1..], k);\n    var j :| 0 <= j < |vis[1..]| && vis[1..][j] == tailOut[k];\n    assert vis[0] < vis[j + 1];\n  }\n  assert RootObligation.ValidIndices(|kinds|, [i] + tailOut);\n  assert RootObligation.StrictlyIncreasing([i] + tailOut);\n  assert RootObligation.AllVisiblePostCompaction(kinds, [i] + tailOut);\n  assert RootObligation.SumSelectedTokens(tokens, [i] + tailOut) ==\n         tokens[i] + RootObligation.SumSelectedTokens(tokens, tailOut);\n  assert RootObligation.SumSelectedTokens(tokens, tailOut) <= budget - tokens[i];\n  assert RootObligation.SumSelectedTokens(tokens, [i] + tailOut) <= budget;\n  assert RootObligation.AreSelectedToolCallsPaired(kinds, callIds, [i] + tailOut);\n}\n\nlemma ProveStrengthensPrev(\n  kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int, out: seq<int>\n)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  requires NextSpec.Pointwise(kinds, tokens, callIds, budget, out)\n  ensures PrevSpec.Pointwise(kinds, tokens, callIds, budget, out)\n{}\n\nlemma ProveSatisfiesNext(kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  ensures NextSpec.Pointwise(kinds, tokens, callIds, budget, selectContext(ContextInput(kinds, tokens, callIds, budget)))\n{\n  Lemma_LastCompactionEq(kinds);\n  var start := RootObligation.LastCompactionIndex(kinds);\n  Lemma_VisibleFromEq(kinds, start);\n  Lemma_VisibleFromSorted(kinds, start);\n  Lemma_LastUserIndexSound(kinds, |kinds| - 1);\n  var vis := RootObligation.PostCompactionVisible(kinds);\n  assert visibleFrom(kinds, start) == vis;\n  assert RootObligation.ValidIndices(|kinds|, vis);\n  assert RootObligation.AreSelectedToolCallsPaired(kinds, callIds, vis);\n  var out := selectContext(ContextInput(kinds, tokens, callIds, budget));\n  var i := if |vis| > 0 then vis[0] else 0;\n  var latest := lastUserIndex(kinds, |kinds| - 1);\n  if |vis| > 0 && kinds[vis[0]] == RootObligation.KIND_USER &&\n     tokens[vis[0]] <= budget && latest > vis[0] && latest >= start &&\n     latest < |kinds| && latest < |tokens| && kinds[latest] == RootObligation.KIND_USER &&\n     tokens[latest] <= budget - tokens[vis[0]] {\n    Lemma_UserPairSound(kinds, tokens, callIds, budget, vis[0], latest);\n    assert out == [vis[0], latest];\n    assert RootObligation.Pointwise(kinds, tokens, callIds, budget, out);\n    assert |out| > 0 && out[0] == vis[0];\n    assert exists j :: 0 <= j < |out| && out[j] == vis[0];\n  } else if |vis| > 0 && kinds[vis[0]] == RootObligation.KIND_USER && tokens[vis[0]] <= budget {\n    var tailOut := selectRecencySuffix(vis[1..], kinds, tokens, budget - tokens[vis[0]]);\n    Lemma_PrefixUserSound(kinds, tokens, callIds, budget, vis, tailOut);\n    assert out == [vis[0]] + tailOut;\n    assert RootObligation.Pointwise(kinds, tokens, callIds, budget, out);\n    assert |out| > 0 && out[0] == vis[0];\n    assert exists j :: 0 <= j < |out| && out[j] == vis[0];\n  } else {\n    Lemma_RecencySuffixSound(vis, kinds, tokens, callIds, budget);\n    var baseOut := selectRecencySuffix(vis, kinds, tokens, budget);\n    assert out == baseOut;\n    assert IsSubseqOf(out, vis);\n    Lemma_SubseqPreservesIncreasing(out, vis);\n    Lemma_SubseqPreservesBoundsAndVis(out, vis, kinds, start);\n    assert RootObligation.Pointwise(kinds, tokens, callIds, budget, out);\n  }\n}\n",
+        "gate": {
+          "ok": false,
+          "stage": "dafny_verify",
+          "error": "/var/folders/3d/zmzv6_gs7zv67pg3stcgb37m0000gr/T/metachord-ratchet-m56d7I/candidate.dfy(305,58): Error: assertion could not be proved\n    |\n305 |   assert RootObligation.SumSelectedTokens(tokens, [i, j]) == tokens[i] + tokens[j];\n    |                                                           ^^\n\n\nDafny program verifier finished with 53 verified, 1 error",
+          "durationMs": 3128
+        },
+        "staged": false
+      },
+      {
+        "attemptNum": 2,
+        "turnNum": 4,
+        "callSeq": 11,
+        "id": "projector-retain-current-user",
+        "specName": "P2: retain earliest and latest affordable post-compaction users",
+        "specDfy": "  predicate Pointwise(kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int, out: seq<int>)\n    requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  {\n    var vis := RootObligation.PostCompactionVisible(kinds);\n    RootObligation.Pointwise(kinds, tokens, callIds, budget, out) &&\n    (|vis| == 0 || kinds[vis[0]] != RootObligation.KIND_USER ||\n      tokens[vis[0]] > budget ||\n      (exists j :: 0 <= j < |out| && out[j] == vis[0]))\n  }",
+        "sourceTs": "//@ backend dafny\n\nexport interface ContextInput {\n  kinds: number[];\n  tokens: number[];\n  callIds: number[];\n  budget: number;\n}\n\nexport function isVisible(k: number): boolean {\n  //@ verify\n  return k === 1 || k === 2 || k === 4 || k === 5 || k === 6;\n}\n\nexport function lastCompactionIdx(kinds: number[]): number {\n  //@ verify\n  //@ decreases kinds.length\n  if (kinds.length === 0) return 0;\n  if (kinds[kinds.length - 1] === 6) return kinds.length - 1;\n  return lastCompactionIdx(kinds.slice(0, kinds.length - 1));\n}\n\nexport function visibleFrom(kinds: number[], i: number): number[] {\n  //@ verify\n  //@ decreases kinds.length - i\n  if (i < 0 || i >= kinds.length) return [];\n  if (isVisible(kinds[i])) return [i].concat(visibleFrom(kinds, i + 1));\n  return visibleFrom(kinds, i + 1);\n}\n\nexport function lastUserIndex(kinds: number[], i: number): number {\n  //@ verify\n  //@ decreases i + 1\n  if (i < 0 || i >= kinds.length) return -1;\n  if (kinds[i] === 1) return i;\n  return lastUserIndex(kinds, i - 1);\n}\n\nexport function sumIdxTokens(tokens: number[], idxs: number[]): number {\n  //@ verify\n  //@ decreases idxs.length\n  if (idxs.length === 0) return 0;\n  const idx = idxs[0];\n  const t = idx >= 0 && idx < tokens.length ? tokens[idx] : 0;\n  return t + sumIdxTokens(tokens, idxs.slice(1));\n}\n\nexport function selectRecencySuffix(\n  vis: number[], kinds: number[], tokens: number[], budget: number,\n): number[] {\n  //@ verify\n  //@ decreases vis.length\n  if (vis.length === 0) return [];\n  const i0 = vis[0];\n  if (i0 < 0 || i0 >= kinds.length || i0 >= tokens.length) return [];\n  if (kinds[i0] === 4 && vis.length >= 2) {\n    const i1 = vis[1];\n    if (i1 < 0 || i1 >= kinds.length || i1 >= tokens.length) return [];\n    const tail = vis.slice(2);\n    const tailSel = selectRecencySuffix(tail, kinds, tokens, budget);\n    if (tailSel.length < tail.length) return tailSel;\n    const cost = tokens[i0] + tokens[i1];\n    const used = sumIdxTokens(tokens, tailSel);\n    if (cost <= budget - used) return [i0, i1].concat(tailSel);\n    return tailSel;\n  }\n  const tail = vis.slice(1);\n  const tailSel = selectRecencySuffix(tail, kinds, tokens, budget);\n  if (tailSel.length < tail.length) return tailSel;\n  const used = sumIdxTokens(tokens, tailSel);\n  if (tokens[i0] <= budget - used) return [i0].concat(tailSel);\n  return tailSel;\n}\n\nexport function selectContext(input: ContextInput): number[] {\n  //@ verify\n  const start = lastCompactionIdx(input.kinds);\n  const vis = visibleFrom(input.kinds, start);\n  const latestUser = lastUserIndex(input.kinds, input.kinds.length - 1);\n  if (vis.length > 0) {\n    const i = vis[0];\n    if (i >= 0 && i < input.kinds.length && i < input.tokens.length &&\n        input.kinds[i] === 1 && input.tokens[i] <= input.budget) {\n      if (latestUser > i && latestUser >= start &&\n          latestUser < input.kinds.length && latestUser < input.tokens.length &&\n          input.kinds[latestUser] === 1 &&\n          input.tokens[latestUser] <= input.budget - input.tokens[i]) {\n        return [i, latestUser];\n      }\n      const tail = vis.slice(1);\n      const rest = selectRecencySuffix(tail, input.kinds, input.tokens,\n                                       input.budget - input.tokens[i]);\n      return [i].concat(rest);\n    }\n  }\n  return selectRecencySuffix(vis, input.kinds, input.tokens, input.budget);\n}\n",
+        "proofDfy": "lemma Lemma_LastCompactionEq(kinds: seq<int>)\n  ensures lastCompactionIdx(kinds) == RootObligation.LastCompactionIndex(kinds)\n  decreases |kinds|\n{\n  if |kinds| > 0 && kinds[|kinds| - 1] != 6 {\n    Lemma_LastCompactionEq(kinds[..|kinds| - 1]);\n  }\n}\n\nlemma Lemma_VisibleFromEq(kinds: seq<int>, i: int)\n  requires 0 <= i <= |kinds|\n  ensures visibleFrom(kinds, i) == RootObligation.VisibleIndicesRec(kinds, i)\n  decreases |kinds| - i\n{\n  if i < |kinds| { Lemma_VisibleFromEq(kinds, i + 1); }\n}\n\nlemma Lemma_VisibleFromSorted(kinds: seq<int>, i: int)\n  requires 0 <= i <= |kinds|\n  ensures RootObligation.StrictlyIncreasing(RootObligation.VisibleIndicesRec(kinds, i))\n  decreases |kinds| - i\n{\n  if i < |kinds| { Lemma_VisibleFromSorted(kinds, i + 1); }\n}\n\nlemma Lemma_SumIdxEq(tokens: seq<int>, idxs: seq<int>)\n  requires RootObligation.ValidIndices(|tokens|, idxs)\n  ensures sumIdxTokens(tokens, idxs) == RootObligation.SumSelectedTokens(tokens, idxs)\n  decreases |idxs|\n{\n  if |idxs| > 0 { Lemma_SumIdxEq(tokens, idxs[1..]); }\n}\n\nlemma Lemma_SumSelectedNonNeg(tokens: seq<int>, idxs: seq<int>)\n  requires RootObligation.ValidIndices(|tokens|, idxs)\n  requires forall i :: 0 <= i < |tokens| ==> tokens[i] >= 0\n  ensures RootObligation.SumSelectedTokens(tokens, idxs) >= 0\n  decreases |idxs|\n{\n  if |idxs| > 0 { Lemma_SumSelectedNonNeg(tokens, idxs[1..]); }\n}\n\npredicate IsSubseqOf(sub: seq<int>, sup: seq<int>)\n  decreases |sup|\n{\n  if |sub| == 0 then true\n  else if |sup| == 0 then false\n  else if sub[0] == sup[0] then IsSubseqOf(sub[1..], sup[1..])\n  else IsSubseqOf(sub, sup[1..])\n}\n\nlemma Lemma_SubseqMem(sub: seq<int>, sup: seq<int>, k: int)\n  requires IsSubseqOf(sub, sup) && 0 <= k < |sub|\n  ensures exists j :: 0 <= j < |sup| && sup[j] == sub[k]\n  decreases |sup|\n{\n  if |sup| > 0 {\n    if sub[0] == sup[0] {\n      if k > 0 {\n        Lemma_SubseqMem(sub[1..], sup[1..], k - 1);\n        var j :| 0 <= j < |sup[1..]| && sup[1..][j] == sub[1..][k - 1];\n        assert sup[j + 1] == sub[k];\n      }\n    } else {\n      Lemma_SubseqMem(sub, sup[1..], k);\n      var j :| 0 <= j < |sup[1..]| && sup[1..][j] == sub[k];\n      assert sup[j + 1] == sub[k];\n    }\n  }\n}\n\nlemma Lemma_SubseqPreservesIncreasing(sub: seq<int>, sup: seq<int>)\n  requires IsSubseqOf(sub, sup) && RootObligation.StrictlyIncreasing(sup)\n  ensures RootObligation.StrictlyIncreasing(sub)\n  decreases |sup|\n{\n  if |sub| > 0 && |sup| > 0 {\n    if sub[0] == sup[0] {\n      Lemma_SubseqPreservesIncreasing(sub[1..], sup[1..]);\n      forall j | 1 <= j < |sub| ensures sub[0] < sub[j] {\n        Lemma_SubseqMem(sub[1..], sup[1..], j - 1);\n        var m :| 0 <= m < |sup[1..]| && sup[1..][m] == sub[j];\n        assert sup[0] < sup[m + 1];\n      }\n    } else { Lemma_SubseqPreservesIncreasing(sub, sup[1..]); }\n  }\n}\n\nlemma Lemma_SubseqTail(sub: seq<int>, sup: seq<int>)\n  requires |sub| > 0 && IsSubseqOf(sub, sup)\n  ensures IsSubseqOf(sub[1..], sup)\n  decreases |sup|, 0\n{\n  if |sup| > 0 {\n    if sub[0] == sup[0] { Lemma_SubseqCons(sub[1..], sup[1..], sup[0]); }\n    else { Lemma_SubseqTail(sub, sup[1..]); Lemma_SubseqCons(sub[1..], sup[1..], sup[0]); }\n  }\n}\n\nlemma Lemma_SubseqCons(sub: seq<int>, sup: seq<int>, x: int)\n  requires IsSubseqOf(sub, sup)\n  ensures IsSubseqOf(sub, [x] + sup)\n  decreases |sup|, 1\n{\n  assert ([x] + sup)[0] == x && ([x] + sup)[1..] == sup;\n  if |sub| > 0 && sub[0] == x { Lemma_SubseqTail(sub, sup); }\n}\n\nlemma Lemma_SubseqPreservesBoundsAndVis(sub: seq<int>, sup: seq<int>, kinds: seq<int>, start: int)\n  requires 0 <= start\n  requires IsSubseqOf(sub, sup)\n  requires forall j :: 0 <= j < |sup| ==> start <= sup[j] < |kinds| && RootObligation.IsVisibleKind(kinds[sup[j]])\n  ensures RootObligation.ValidIndices(|kinds|, sub)\n  ensures forall k :: 0 <= k < |sub| ==> start <= sub[k] < |kinds| && RootObligation.IsVisibleKind(kinds[sub[k]])\n{\n  forall k | 0 <= k < |sub| ensures start <= sub[k] < |kinds| && RootObligation.IsVisibleKind(kinds[sub[k]]) {\n    Lemma_SubseqMem(sub, sup, k);\n  }\n}\n\nlemma Lemma_LastUserIndexSound(kinds: seq<int>, i: int)\n  requires -1 <= i < |kinds|\n  ensures lastUserIndex(kinds, i) == -1 ||\n    (0 <= lastUserIndex(kinds, i) <= i && kinds[lastUserIndex(kinds, i)] == 1)\n  ensures forall j :: 0 <= j <= i && kinds[j] == 1 ==> j <= lastUserIndex(kinds, i)\n  decreases i + 1\n{\n  if i >= 0 && kinds[i] != 1 {\n    Lemma_LastUserIndexSound(kinds, i - 1);\n  }\n}\n\nlemma Lemma_RecencySuffixSound(\n  vis: seq<int>, kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int\n)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  requires RootObligation.ValidIndices(|kinds|, vis)\n  requires RootObligation.AreSelectedToolCallsPaired(kinds, callIds, vis)\n  ensures var out := selectRecencySuffix(vis, kinds, tokens, budget);\n    IsSubseqOf(out, vis) && RootObligation.ValidIndices(|kinds|, out) &&\n    RootObligation.SumSelectedTokens(tokens, out) <= budget &&\n    RootObligation.AreSelectedToolCallsPaired(kinds, callIds, out)\n  decreases |vis|\n{\n  if |vis| > 0 {\n    var i0 := vis[0];\n    if kinds[i0] == 4 && |vis| >= 2 {\n      var i1 := vis[1]; var tail := vis[2..];\n      Lemma_RecencySuffixSound(tail, kinds, tokens, callIds, budget);\n      var tailSel := selectRecencySuffix(tail, kinds, tokens, budget);\n      Lemma_SumIdxEq(tokens, tailSel);\n      var cost := tokens[i0] + tokens[i1]; var used := sumIdxTokens(tokens, tailSel);\n      if |tailSel| == |tail| && cost <= budget - used {\n        var out := [i0, i1] + tailSel;\n        assert out[0] == i0 && out[1] == i1 && out[2..] == tailSel;\n        assert ([i0, i1] + tailSel)[1..] == [i1] + tailSel;\n        assert ([i1] + tailSel)[1..] == tailSel;\n      } else {\n        assert vis == [i0] + ([i1] + tail);\n        Lemma_SubseqCons(tailSel, tail, i1);\n        Lemma_SubseqCons(tailSel, [i1] + tail, i0);\n      }\n    } else {\n      var tail := vis[1..];\n      Lemma_RecencySuffixSound(tail, kinds, tokens, callIds, budget);\n      var tailSel := selectRecencySuffix(tail, kinds, tokens, budget);\n      Lemma_SumIdxEq(tokens, tailSel);\n      var used := sumIdxTokens(tokens, tailSel);\n      if |tailSel| == |tail| && tokens[i0] <= budget - used {\n        var out := [i0] + tailSel; assert out[0] == i0 && out[1..] == tailSel;\n      } else {\n        assert vis == [i0] + tail; Lemma_SubseqCons(tailSel, tail, i0);\n      }\n    }\n  }\n}\n\nlemma Lemma_UserPairSound(kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int, i: int, j: int)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  requires 0 <= i < j < |kinds|\n  requires kinds[i] == RootObligation.KIND_USER && kinds[j] == RootObligation.KIND_USER\n  requires RootObligation.LastCompactionIndex(kinds) <= i\n  requires tokens[i] + tokens[j] <= budget\n  ensures RootObligation.Pointwise(kinds, tokens, callIds, budget, [i, j])\n{\n  assert RootObligation.ValidIndices(|kinds|, [i, j]);\n  assert RootObligation.StrictlyIncreasing([i, j]);\n  assert RootObligation.AllVisiblePostCompaction(kinds, [i, j]);\n  assert RootObligation.SumSelectedTokens(tokens, [i, j]) ==\n         tokens[i] + RootObligation.SumSelectedTokens(tokens, [j]);\n  assert RootObligation.SumSelectedTokens(tokens, [j]) ==\n         tokens[j] + RootObligation.SumSelectedTokens(tokens, []);\n  assert RootObligation.SumSelectedTokens(tokens, []) == 0;\n  assert RootObligation.SumSelectedTokens(tokens, [i, j]) == tokens[i] + tokens[j];\n  assert RootObligation.AreSelectedToolCallsPaired(kinds, callIds, [i, j]);\n}\n\nlemma Lemma_PrefixUserSound(\n  kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int, vis: seq<int>, tailOut: seq<int>\n)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  requires vis == RootObligation.PostCompactionVisible(kinds)\n  requires RootObligation.ValidIndices(|kinds|, vis)\n  requires RootObligation.StrictlyIncreasing(vis)\n  requires RootObligation.AreSelectedToolCallsPaired(kinds, callIds, vis)\n  requires |vis| > 0 && kinds[vis[0]] == RootObligation.KIND_USER\n  requires tokens[vis[0]] <= budget\n  requires tailOut == selectRecencySuffix(vis[1..], kinds, tokens, budget - tokens[vis[0]])\n  ensures RootObligation.Pointwise(kinds, tokens, callIds, budget, [vis[0]] + tailOut)\n{\n  var i := vis[0];\n  assert tokens[i] >= 0;\n  assert 0 <= budget - tokens[i];\n  assert RootObligation.AreSelectedToolCallsPaired(kinds, callIds, vis[1..]);\n  Lemma_RecencySuffixSound(vis[1..], kinds, tokens, callIds, budget - tokens[i]);\n  assert IsSubseqOf(tailOut, vis[1..]);\n  Lemma_SubseqPreservesIncreasing(tailOut, vis[1..]);\n  Lemma_SubseqPreservesBoundsAndVis(tailOut, vis[1..], kinds,\n                                    RootObligation.LastCompactionIndex(kinds));\n  forall j | 0 <= j < |vis[1..]| ensures\n    RootObligation.LastCompactionIndex(kinds) <= vis[1..][j] < |kinds| &&\n    RootObligation.IsVisibleKind(kinds[vis[1..][j]])\n  {\n    assert vis[1..][j] == vis[j + 1];\n    assert RootObligation.AllVisiblePostCompaction(kinds, vis);\n  }\n  forall k | 0 <= k < |tailOut| ensures i < tailOut[k] {\n    Lemma_SubseqMem(tailOut, vis[1..], k);\n    var j :| 0 <= j < |vis[1..]| && vis[1..][j] == tailOut[k];\n    assert vis[0] < vis[j + 1];\n  }\n  assert RootObligation.ValidIndices(|kinds|, [i] + tailOut);\n  assert RootObligation.StrictlyIncreasing([i] + tailOut);\n  assert RootObligation.AllVisiblePostCompaction(kinds, [i] + tailOut);\n  assert RootObligation.SumSelectedTokens(tokens, [i] + tailOut) ==\n         tokens[i] + RootObligation.SumSelectedTokens(tokens, tailOut);\n  assert RootObligation.SumSelectedTokens(tokens, tailOut) <= budget - tokens[i];\n  assert RootObligation.SumSelectedTokens(tokens, [i] + tailOut) <= budget;\n  assert RootObligation.AreSelectedToolCallsPaired(kinds, callIds, [i] + tailOut);\n}\n\nlemma ProveStrengthensPrev(\n  kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int, out: seq<int>\n)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  requires NextSpec.Pointwise(kinds, tokens, callIds, budget, out)\n  ensures PrevSpec.Pointwise(kinds, tokens, callIds, budget, out)\n{}\n\nlemma ProveSatisfiesNext(kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int)\n  requires RootObligation.ValidLog(kinds, tokens, callIds) && budget >= 0\n  ensures NextSpec.Pointwise(kinds, tokens, callIds, budget, selectContext(ContextInput(kinds, tokens, callIds, budget)))\n{\n  Lemma_LastCompactionEq(kinds);\n  var start := RootObligation.LastCompactionIndex(kinds);\n  Lemma_VisibleFromEq(kinds, start);\n  Lemma_VisibleFromSorted(kinds, start);\n  Lemma_LastUserIndexSound(kinds, |kinds| - 1);\n  var vis := RootObligation.PostCompactionVisible(kinds);\n  assert visibleFrom(kinds, start) == vis;\n  assert RootObligation.ValidIndices(|kinds|, vis);\n  assert RootObligation.AreSelectedToolCallsPaired(kinds, callIds, vis);\n  var out := selectContext(ContextInput(kinds, tokens, callIds, budget));\n  var latest := lastUserIndex(kinds, |kinds| - 1);\n  if |vis| > 0 && kinds[vis[0]] == RootObligation.KIND_USER &&\n     tokens[vis[0]] <= budget && latest > vis[0] && latest >= start &&\n     latest < |kinds| && latest < |tokens| && kinds[latest] == RootObligation.KIND_USER &&\n     tokens[latest] <= budget - tokens[vis[0]] {\n    Lemma_UserPairSound(kinds, tokens, callIds, budget, vis[0], latest);\n    assert out == [vis[0], latest];\n    assert RootObligation.Pointwise(kinds, tokens, callIds, budget, out);\n    assert |out| > 0 && out[0] == vis[0];\n    assert exists j :: 0 <= j < |out| && out[j] == vis[0];\n  } else if |vis| > 0 && kinds[vis[0]] == RootObligation.KIND_USER && tokens[vis[0]] <= budget {\n    var tailOut := selectRecencySuffix(vis[1..], kinds, tokens, budget - tokens[vis[0]]);\n    Lemma_PrefixUserSound(kinds, tokens, callIds, budget, vis, tailOut);\n    assert out == [vis[0]] + tailOut;\n    assert RootObligation.Pointwise(kinds, tokens, callIds, budget, out);\n    assert |out| > 0 && out[0] == vis[0];\n    assert exists j :: 0 <= j < |out| && out[j] == vis[0];\n  } else {\n    Lemma_RecencySuffixSound(vis, kinds, tokens, callIds, budget);\n    var baseOut := selectRecencySuffix(vis, kinds, tokens, budget);\n    assert out == baseOut;\n    assert IsSubseqOf(out, vis);\n    Lemma_SubseqPreservesIncreasing(out, vis);\n    Lemma_SubseqPreservesBoundsAndVis(out, vis, kinds, start);\n    assert RootObligation.Pointwise(kinds, tokens, callIds, budget, out);\n  }\n}\n",
+        "gate": {
+          "ok": false,
+          "stage": "shadow_failed",
+          "durationMs": 27,
+          "error": "Shadow probe \"all-fit-multi-turn\" failed: dropped visible events even though entire log (115 tokens) fits comfortably inside budget (200) (got [0,4])"
+        },
+        "staged": false
+      }
+    ]
+  },
+  "phase3": {
+    "turn5Recovery": {
+      "ran": false
+    },
+    "prefixReplayComparison": {
+      "ran": false
+    },
+    "stage2SevenEventBehavior": {
+      "ran": false
+    },
+    "specStrengthAnalysis": {
+      "ran": false
+    },
+    "lockoutChecks": {
+      "ran": false
+    },
+    "inheritedOversizedControl": {
+      "ran": false
+    },
+    "rollbackSymmetry": {
+      "ran": false
+    }
+  },
+  "winningAttempt": null,
+  "traceSummary": [
+    {
+      "callSeq": 1,
+      "turnNum": 1,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 1,
+      "selectedIndices": [
+        0
+      ],
+      "omittedIndices": [],
+      "selectedTokens": 137,
+      "unusedBudget": 11863
+    },
+    {
+      "callSeq": 2,
+      "turnNum": 2,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 3,
+      "selectedIndices": [
+        0,
+        1,
+        2
+      ],
+      "omittedIndices": [],
+      "selectedTokens": 262,
+      "unusedBudget": 11738
+    },
+    {
+      "callSeq": 3,
+      "turnNum": 2,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 5,
+      "selectedIndices": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "omittedIndices": [],
+      "selectedTokens": 11813,
+      "unusedBudget": 187
+    },
+    {
+      "callSeq": 4,
+      "turnNum": 3,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 7,
+      "selectedIndices": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "omittedIndices": [],
+      "selectedTokens": 11917,
+      "unusedBudget": 83
+    },
+    {
+      "callSeq": 5,
+      "turnNum": 3,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 15,
+      "selectedIndices": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "omittedIndices": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "selectedTokens": 451,
+      "unusedBudget": 11549
+    },
+    {
+      "callSeq": 6,
+      "turnNum": 3,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 17,
+      "selectedIndices": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16
+      ],
+      "omittedIndices": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "selectedTokens": 602,
+      "unusedBudget": 11398
+    },
+    {
+      "callSeq": 7,
+      "turnNum": 4,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 19,
+      "selectedIndices": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18
+      ],
+      "omittedIndices": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "selectedTokens": 780,
+      "unusedBudget": 11220
+    },
+    {
+      "callSeq": 8,
+      "turnNum": 4,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 27,
+      "selectedIndices": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26
+      ],
+      "omittedIndices": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "selectedTokens": 5194,
+      "unusedBudget": 6806
+    },
+    {
+      "callSeq": 9,
+      "turnNum": 4,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 31,
+      "selectedIndices": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "omittedIndices": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "selectedTokens": 6812,
+      "unusedBudget": 5188
+    },
+    {
+      "callSeq": 10,
+      "turnNum": 4,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 33,
+      "selectedIndices": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32
+      ],
+      "omittedIndices": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "selectedTokens": 6948,
+      "unusedBudget": 5052
+    },
+    {
+      "callSeq": 11,
+      "turnNum": 4,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 35,
+      "selectedIndices": [
+        0,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34
+      ],
+      "omittedIndices": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "selectedTokens": 11275,
+      "unusedBudget": 725
+    },
+    {
+      "callSeq": 12,
+      "turnNum": 4,
+      "worldGen": 2,
+      "projectorId": "projector-retain-initial-request",
+      "totalEvents": 37,
+      "selectedIndices": [
+        0,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36
+      ],
+      "omittedIndices": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26
+      ],
+      "selectedTokens": 10566,
+      "unusedBudget": 1434
+    }
+  ]
+}
