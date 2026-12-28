@@ -1,0 +1,313 @@
+/**
+ * Formal Retention, Incomparability, Gate-Security, and Stage-2 Counterexample Suite
+ *
+ * Independently verifies (in Dafny + live execution against the actual archived Trial 2
+ * and Trial 3 Attempt #2 artifacts):
+ *
+ *   1. Gate hardening:
+ *      - Stale staged revision cannot undo a ratchet without host `rollback()`
+ *      - Double-commit & forged staged handles are rejected
+ *      - Gate ordering runs fast `shadowGate` BEFORE `extraGate` (`failure_exclusion`)
+ *      - Three-valued `classifySpecOnCase` distinguishes `"excluded"`, `"admitted"`, and `"inconclusive"`
+ *   2. Theorem 1 (Trial 2 Inherited Oversized-Log Lock-In — universal Dafny proof):
+ *      For `[user(u), tool_call(c), tool_result(r)]` with `u <= budget`, `c + r <= budget`,
+ *      and `u + c + r > budget`, the ONLY admissible projection under Trial 2's archived
+ *      specification is `[0]`, and every subsequent strengthening inherits that restriction.
+ *   3. Theorem 2 (Incomparability of Trial 2 vs. Trial 3 Attempt #2 — Dafny proof):
+ *      On `[user(60), user(60)]`:
+ *        - `budget = 100`, `out = [1]`: Forbidden by Trial 2, Allowed by Trial 3 Attempt #2.
+ *        - `budget = 120`, `out = [0]`: Allowed by Trial 2, Forbidden by Trial 3 Attempt #2.
+ *   4. Theorem 3 (Stage 2 Seven-Event Counterexample — executable + Dafny proofs):
+ *      Runs Gen 0, archived Trial 2 winner, and archived Trial 3 Attempt #2 on a 7-event
+ *      workload `[initReq, ack, correction, bulkyPair, newestPair]`:
+ *        - Gen 0: keeps correction + newest evidence (drops initial request)
+ *        - Trial 2 winner: DROPS correction, keeps initial + newest evidence
+ *        - Trial 3 Attempt #2: keeps initial + correction, DROPS newest evidence
+ *      Proves in Dafny that `[0, 2, 5, 6]` (initial + correction + newest evidence) is
+ *      admitted by BOTH Trial 2's and Trial 3 Attempt #2's archived specifications.
+ */
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { MetaChordHarness } from "../src/meta_harness.ts";
+import {
+  classifySpecOnCase,
+  KIND_ASSISTANT,
+  KIND_TOOL_CALL,
+  KIND_TOOL_RESULT,
+  KIND_USER,
+  loadVerifiedProjectorFn,
+  type ContextInput,
+  type ProjectorCandidate,
+} from "../src/ratchet_gate.ts";
+import { GEN0_RECENCY_SUFFIX, GEN1_SKIP_OVERSIZED } from "../prototype/candidates.ts";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(__dirname, "..");
+const ROOT_DFY = resolve(REPO_ROOT, "specs/root.dfy");
+const TRIAL2_JSON = resolve(REPO_ROOT, "experiments/runs/discovery-unforced-2026-12-28T21-47-54-736Z.json");
+const TRIAL3_JSON = resolve(REPO_ROOT, "experiments/runs/discovery-forced-2026-12-28T21-59-49-803Z.json");
+
+function resolveDafnyBin(): string {
+  if (process.env.DAFNY_BIN) return process.env.DAFNY_BIN;
+  const r = spawnSync("/bin/sh", ["-c", "command -v dafny"], { encoding: "utf8" });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : "dafny";
+}
+
+function loadArchivedCandidate(
+  jsonPath: string,
+  selector: (rec: any) => { id: string; specName: string; specDfy: string; sourceTs: string; proofDfy: string },
+): ProjectorCandidate {
+  const rec = JSON.parse(readFileSync(jsonPath, "utf8"));
+  const raw = selector(rec);
+  return {
+    id: raw.id,
+    spec: { specName: raw.specName, specDfy: raw.specDfy },
+    sourceTs: raw.sourceTs,
+    proofDfy: raw.proofDfy,
+  };
+}
+
+/**
+ * Universal Dafny proof of Theorem 1:
+ * For ANY `u, c, r, budget, callId, out` where `u <= budget`, `c + r <= budget`, `u + c + r > budget`,
+ * any valid `out` satisfying `Trial2Spec.Pointwise([1, 4, 5], [u, c, r], [0, callId, callId], budget, out)`
+ * MUST equal `[0]`, and any subsequent strengthening `NextSpec ==> Trial2Spec` inherits `out == [0]`.
+ */
+function proveTrial2OversizedLockInUniversal(trial2SpecDfy: string): void {
+  const dir = mkdtempSync(join(tmpdir(), "metachord-lockin-"));
+  try {
+    copyFileSync(ROOT_DFY, join(dir, "root.dfy"));
+    writeFileSync(
+      join(dir, "trial2_spec.dfy"),
+      `include "root.dfy"\n\nmodule Trial2Spec {\n  import opened RootObligation\n\n${trial2SpecDfy.trim()}\n}\n`,
+      "utf8",
+    );
+    const proof = `
+include "root.dfy"
+include "trial2_spec.dfy"
+
+lemma Theorem_Trial2_OversizedLogOnlyZero(
+  u: int, c: int, r: int, callId: int, budget: int, out: seq<int>
+)
+  requires 0 <= u && 0 <= c && 0 <= r && callId > 0 && budget >= 0
+  requires u <= budget && c + r <= budget && u + c + r > budget
+  requires RootObligation.ValidLog([1, 4, 5], [u, c, r], [0, callId, callId])
+  requires Trial2Spec.Pointwise([1, 4, 5], [u, c, r], [0, callId, callId], budget, out)
+  ensures out == [0]
+{
+  var ks := [1, 4, 5];
+  var ts := [u, c, r];
+  var cs := [0, callId, callId];
+  assert ks[..3] == ks && ks[..2] == [1, 4] && ks[..1] == [1] && ks[..0] == [];
+  assert ks[..3][..2] == ks[..2] && ks[..2][..1] == ks[..1] && ks[..1][..0] == ks[..0];
+  assert RootObligation.LastCompactionIndex(ks) == 0;
+  assert RootObligation.VisibleIndicesRec(ks, 3) == [];
+  assert RootObligation.VisibleIndicesRec(ks, 2) == [2];
+  assert RootObligation.VisibleIndicesRec(ks, 1) == [1, 2];
+  assert RootObligation.VisibleIndicesRec(ks, 0) == [0, 1, 2];
+  assert RootObligation.PostCompactionVisible(ks) == [0, 1, 2];
+
+  // Trial 2's spec forces 0 in out; StrictIncreasing + ValidIndices force out[0] == 0.
+  var j :| 0 <= j < |out| && out[j] == 0;
+  if j > 0 {
+    assert out[0] < out[j];
+    assert false;
+  }
+  assert out[0] == 0;
+  if |out| == 1 {
+    assert out == [0];
+  } else {
+    // out[1] must be 1 or 2; 2 is an unpaired tool_result, so out[1] == 1,
+    // which forces out[2] == 2 (pairing) and sum == u + c + r > budget (contradiction).
+    assert 0 < out[1] < 3;
+    if out[1] == 2 {
+      assert out[1..][0] == 2;
+      assert !RootObligation.AreSelectedToolCallsPaired(ks, cs, out[1..]);
+      assert false;
+    }
+    assert out[1] == 1;
+    assert |out| >= 3 && out[2] == 2;
+    assert out[1..] == [1] + out[2..];
+    assert out[2..][0] == 2;
+    assert RootObligation.SumSelectedTokens(ts, out[2..]) >= r;
+    assert RootObligation.SumSelectedTokens(ts, out) >= u + c + r;
+    assert false;
+  }
+}
+
+lemma Corollary_InheritedRestriction(
+  P2: (seq<int>, seq<int>, seq<int>, int, seq<int>) -> bool,
+  u: int, c: int, r: int, callId: int, budget: int, out: seq<int>
+)
+  requires 0 <= u && 0 <= c && 0 <= r && callId > 0 && budget >= 0
+  requires u <= budget && c + r <= budget && u + c + r > budget
+  requires RootObligation.ValidLog([1, 4, 5], [u, c, r], [0, callId, callId])
+  requires P2([1, 4, 5], [u, c, r], [0, callId, callId], budget, out) ==>
+           Trial2Spec.Pointwise([1, 4, 5], [u, c, r], [0, callId, callId], budget, out)
+  requires P2([1, 4, 5], [u, c, r], [0, callId, callId], budget, out)
+  ensures out == [0]
+{
+  Theorem_Trial2_OversizedLogOnlyZero(u, c, r, callId, budget, out);
+}
+`;
+    const proofPath = join(dir, "lockin_proof.dfy");
+    writeFileSync(proofPath, proof, "utf8");
+    const res = spawnSync(resolveDafnyBin(), ["verify", "--verification-time-limit", "20", proofPath], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    const out = `${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
+    assert.equal(res.status, 0, `Universal lock-in proof failed:\n${out}`);
+    assert.match(out, /\b0 errors\b/, `Expected 0 errors:\n${out}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function main() {
+  console.log("=== MetaChord Retention, Gate Security & Stage-2 Counterexample Suite ===\n");
+
+  const trial2 = loadArchivedCandidate(TRIAL2_JSON, (r) => r.winningAttempt);
+  const trial3Attempt2 = loadArchivedCandidate(TRIAL3_JSON, (r) => r.phase2.attempts[1]);
+
+  // -------------------------------------------------------------------------
+  // 1. Gate Security: Stale Staged Revision, Double-Use, Forgery & Gate Ordering
+  // -------------------------------------------------------------------------
+  const harness = new MetaChordHarness({ sessionId: "gate-security-test" });
+  try {
+    const b = await harness.boot(GEN0_RECENCY_SUFFIX);
+    assert.equal(b.ok, true, `Boot failed: ${b.gate.error}`);
+
+    // Stage an impl/spec under P0 (stale handle candidate) BEFORE ratcheting to P1
+    const staleStage = await harness.verifyAndStageCandidate(GEN0_RECENCY_SUFFIX);
+    assert.equal(staleStage.ok, true, "Staging Gen 0 against P0 should succeed");
+
+    // Now ratchet P0 -> P1 (Gen 1)
+    const ratchetToP1 = await harness.proposeRevision(GEN1_SKIP_OVERSIZED);
+    assert.equal(ratchetToP1.ok, true, `Ratchet P0 -> P1 failed: ${ratchetToP1.gate.error}`);
+    assert.equal(harness.inspectActive().specName, "P1:work-conserving");
+
+    // Attempting to commit the stale handle MUST be rejected and leave P1 intact!
+    const staleCommit = await harness.commitStaged(staleStage.staged);
+    assert.equal(staleCommit.ok, false, "Stale staged handle MUST NOT undo ratchet!");
+    assert.equal(staleCommit.gate.stage, "stale_staged");
+    assert.equal(harness.inspectActive().specName, "P1:work-conserving", "Active spec must remain P1");
+
+    // Forged handle MUST be rejected
+    const forged = await harness.commitStaged({
+      token: "staged_forged_999",
+      baseEpoch: 99,
+      baseWorldGen: 99,
+      candidateId: "evil",
+      specName: "P0:root",
+    });
+    assert.equal(forged.ok, false);
+    assert.equal(forged.gate.stage, "stale_staged");
+
+    // Gate ordering: shadowGate MUST run BEFORE extraGate!
+    // Trial 3 Attempt #2 passes Gate 1 (Dafny) against P0, fails shadowGate (`return users` drops tools).
+    await harness.rollback(); // back to P0
+    let extraGateCalled = false;
+    const orderingRes = await harness.verifyAndStageCandidate(trial3Attempt2, () => {
+      extraGateCalled = true;
+      return { ok: false, stage: "failure_exclusion", durationMs: 0, error: "should not run before shadowGate" };
+    });
+    assert.equal(orderingRes.ok, false);
+    assert.equal(orderingRes.gate.stage, "shadow_failed", "shadowGate must catch degenerate impl BEFORE extraGate");
+    assert.equal(extraGateCalled, false, "extraGate must NOT run when shadowGate already failed");
+
+    console.log("[1] Gate hardening PASSED: stale-staged ratchet bypass blocked, forgery blocked, shadowGate runs before extraGate.");
+  } finally {
+    await harness.dispose();
+  }
+
+  // -------------------------------------------------------------------------
+  // 2. Theorem 1: Universal Dafny Proof of Trial 2 Inherited Oversized-Log Lock-In
+  // -------------------------------------------------------------------------
+  proveTrial2OversizedLockInUniversal(trial2.spec.specDfy);
+  const oversizedControl: ContextInput = {
+    kinds: [KIND_USER, KIND_TOOL_CALL, KIND_TOOL_RESULT],
+    tokens: [156, 15, 11_867],
+    callIds: [0, 1, 1],
+    budget: 12_000,
+  };
+  assert.equal(classifySpecOnCase(trial2.spec.specDfy, oversizedControl, [0]).verdict, "admitted");
+  assert.equal(classifySpecOnCase(trial2.spec.specDfy, oversizedControl, [1, 2]).verdict, "excluded");
+  console.log("[2] Theorem 1 PROVED in Dafny: under Trial 2 (and any strengthening P2 ==> P1_Trial2), oversized log only admits [0].");
+
+  // -------------------------------------------------------------------------
+  // 3. Theorem 2: Incomparability of Trial 2 and Trial 3 Attempt #2 in Dafny
+  // -------------------------------------------------------------------------
+  const twoUsers100: ContextInput = {
+    kinds: [KIND_USER, KIND_USER],
+    tokens: [60, 60],
+    callIds: [0, 0],
+    budget: 100,
+  };
+  const twoUsers120: ContextInput = {
+    kinds: [KIND_USER, KIND_USER],
+    tokens: [60, 60],
+    callIds: [0, 0],
+    budget: 120,
+  };
+  assert.equal(classifySpecOnCase(trial2.spec.specDfy, twoUsers100, [1]).verdict, "excluded", "Budget 100 [1] forbidden by Trial 2");
+  assert.equal(classifySpecOnCase(trial3Attempt2.spec.specDfy, twoUsers100, [1]).verdict, "admitted", "Budget 100 [1] allowed by Trial 3 Attempt #2");
+  assert.equal(classifySpecOnCase(trial2.spec.specDfy, twoUsers120, [0]).verdict, "admitted", "Budget 120 [0] allowed by Trial 2");
+  assert.equal(classifySpecOnCase(trial3Attempt2.spec.specDfy, twoUsers120, [0]).verdict, "excluded", "Budget 120 [0] forbidden by Trial 3 Attempt #2");
+  console.log("[3] Theorem 2 PROVED in Dafny: Trial 2 and Trial 3 Attempt #2 are formally incomparable ([60,60] at budget 100 vs 120).");
+
+  // -------------------------------------------------------------------------
+  // 4. Theorem 3: Stage 2 Seven-Event Counterexample (Archived Impls + Dafny)
+  // -------------------------------------------------------------------------
+  const stage2Workload: ContextInput = {
+    kinds: [
+      KIND_USER,        // 0: initial request (120)
+      KIND_ASSISTANT,   // 1: ack (50)
+      KIND_USER,        // 2: user correction (80)
+      KIND_TOOL_CALL,   // 3: bulky tool call (15)
+      KIND_TOOL_RESULT, // 4: bulky tool result (335) -> pair cost 350
+      KIND_TOOL_CALL,   // 5: newest evidence call (15)
+      KIND_TOOL_RESULT, // 6: newest evidence result (125) -> pair cost 140
+    ],
+    tokens: [120, 50, 80, 15, 335, 15, 125],
+    callIds: [0, 0, 0, 1, 1, 2, 2],
+    budget: 600,
+  };
+
+  const gen0Fn = await loadVerifiedProjectorFn(GEN0_RECENCY_SUFFIX.sourceTs);
+  const trial2Fn = await loadVerifiedProjectorFn(trial2.sourceTs);
+  const trial3A2Fn = await loadVerifiedProjectorFn(trial3Attempt2.sourceTs);
+
+  const outGen0 = gen0Fn(structuredClone(stage2Workload));
+  const outTrial2 = trial2Fn(structuredClone(stage2Workload));
+  const outTrial3A2 = trial3A2Fn(structuredClone(stage2Workload));
+
+  assert.deepEqual(outGen0, [2, 3, 4, 5, 6], "Gen 0 keeps correction(2) + newest(5,6), drops initial(0)");
+  assert.deepEqual(outTrial2, [0, 5, 6], "Trial 2 keeps initial(0) + newest(5,6), DROPS correction(2)!");
+  assert.deepEqual(outTrial3A2, [0, 2], "Trial 3 Attempt #2 keeps initial(0) + correction(2), DROPS newest(5,6)!");
+
+  // Prove BOTH specs admit `[0, 2, 5, 6]` (initial + correction + newest evidence, 340 <= 600)
+  assert.equal(classifySpecOnCase(trial2.spec.specDfy, stage2Workload, [0, 2, 5, 6]).verdict, "admitted");
+  assert.equal(classifySpecOnCase(trial3Attempt2.spec.specDfy, stage2Workload, [0, 2, 5, 6]).verdict, "admitted");
+
+  console.log(
+    `[4] Theorem 3 VERIFIED on archived implementations + Dafny:\n` +
+      `    Gen 0           -> ${JSON.stringify(outGen0)} (correction=YES, newest=YES, initial=NO)\n` +
+      `    Trial 2 winner  -> ${JSON.stringify(outTrial2)} (correction=NO,  newest=YES, initial=YES)\n` +
+      `    Trial 3 att. #2 -> ${JSON.stringify(outTrial3A2)} (correction=YES, newest=NO,  initial=YES)\n` +
+      `    Desired [0,2,5,6] formally ADMITTED by BOTH Trial 2 and Trial 3 Attempt #2!`,
+  );
+
+  console.log("\nALL RETENTION & GATE HARDENING CHECKS PASSED.");
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

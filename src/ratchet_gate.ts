@@ -65,10 +65,15 @@ export interface GateOutcome {
     | "lsc_gen"
     | "lsc_gen_check"
     | "dafny_verify"
-    | "shadow_failed";
+    | "shadow_failed"
+    | "failure_exclusion"
+    | "failure_exclusion_inconclusive"
+    | "stale_staged";
   readonly durationMs: number;
   readonly error?: string;
 }
+
+export type CaseVerdict = "excluded" | "admitted" | "inconclusive";
 
 export const ROOT_SPEC_DFY = `
   predicate Pointwise(kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, budget: int, out: seq<int>)
@@ -320,7 +325,7 @@ function checkSpecOnCase(
   out: number[],
   expectAdmits: boolean,
   options: { timeoutMs?: number; verificationTimeLimitSec?: number } = {},
-): { holds: boolean; output: string; durationMs: number } {
+): { holds: boolean; timedOut: boolean; output: string; durationMs: number } {
   const start = Date.now();
   const dir = mkdtempSync(join(tmpdir(), "metachord-case-"));
   try {
@@ -593,8 +598,11 @@ function checkSpecOnCase(
       timeout: options.timeoutMs ?? 30_000,
     });
     const output = `${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
-    const holds = !res.error && res.status === 0 && /\b0 errors\b/.test(output);
-    return { holds, output, durationMs: Date.now() - start };
+    const timedOut =
+      Boolean(res.error && /ETIMEDOUT/i.test(res.error.message)) ||
+      /\btimed out\b|\b1 time out\b|\btime out\b/i.test(output);
+    const holds = !res.error && res.status === 0 && /\b0 errors\b/.test(output) && !timedOut;
+    return { holds, timedOut, output, durationMs: Date.now() - start };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -605,9 +613,9 @@ export function verifySpecExcludesCase(
   input: ContextInput,
   badOut: number[],
   options: { timeoutMs?: number; verificationTimeLimitSec?: number } = {},
-): { excludes: boolean; output: string; durationMs: number } {
+): { excludes: boolean; timedOut: boolean; output: string; durationMs: number } {
   const r = checkSpecOnCase(specDfy, input, badOut, false, options);
-  return { excludes: r.holds, output: r.output, durationMs: r.durationMs };
+  return { excludes: r.holds, timedOut: r.timedOut, output: r.output, durationMs: r.durationMs };
 }
 
 export function verifySpecAdmitsCase(
@@ -615,9 +623,50 @@ export function verifySpecAdmitsCase(
   input: ContextInput,
   out: number[],
   options: { timeoutMs?: number; verificationTimeLimitSec?: number } = {},
-): { admits: boolean; output: string; durationMs: number } {
+): { admits: boolean; timedOut: boolean; output: string; durationMs: number } {
   const r = checkSpecOnCase(specDfy, input, out, true, options);
-  return { admits: r.holds, output: r.output, durationMs: r.durationMs };
+  return { admits: r.holds, timedOut: r.timedOut, output: r.output, durationMs: r.durationMs };
+}
+
+/**
+ * Three-valued Dafny classification of `(specDfy, input, out)`:
+ *   - `"excluded"`: Dafny proved `!NextSpec.Pointwise(...)`
+ *   - `"admitted"`: Dafny proved `NextSpec.Pointwise(...)`
+ *   - `"inconclusive"`: neither was proved (e.g., timeout or unprovable ground unfolding)
+ */
+export function classifySpecOnCase(
+  specDfy: string,
+  input: ContextInput,
+  out: number[],
+  options: { timeoutMs?: number; verificationTimeLimitSec?: number } = {},
+): {
+  readonly verdict: CaseVerdict;
+  readonly excludes: boolean;
+  readonly admits: boolean;
+  readonly timedOut: boolean;
+  readonly durationMs: number;
+} {
+  const ex = verifySpecExcludesCase(specDfy, input, out, options);
+  if (ex.excludes) {
+    return { verdict: "excluded", excludes: true, admits: false, timedOut: false, durationMs: ex.durationMs };
+  }
+  const ad = verifySpecAdmitsCase(specDfy, input, out, options);
+  if (ad.admits) {
+    return {
+      verdict: "admitted",
+      excludes: false,
+      admits: true,
+      timedOut: false,
+      durationMs: ex.durationMs + ad.durationMs,
+    };
+  }
+  return {
+    verdict: "inconclusive",
+    excludes: false,
+    admits: false,
+    timedOut: ex.timedOut || ad.timedOut,
+    durationMs: ex.durationMs + ad.durationMs,
+  };
 }
 
 export function readImmutableMetalevel(): { rootDfy: string; harnessDfy: string } {

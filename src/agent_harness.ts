@@ -18,10 +18,11 @@ import {
   MetaChordHarness,
   type RevisionOutcome,
   type SessionEvent,
+  type StagedRevisionHandle,
 } from "./meta_harness.ts";
 import {
+  classifySpecOnCase,
   readImmutableMetalevel,
-  verifySpecExcludesCase,
   type ContextInput,
   type GateOutcome,
   type ProjectorCandidate,
@@ -233,9 +234,7 @@ export class MetaChordAgent {
     const maxSteps = options.maxSteps ?? 12;
     const allowRevision = options.allowRevisionTool ?? true;
     const turnNum = ++this.turnCounter;
-    let stagedToCommit:
-      | { candidate: ProjectorCandidate; fn: (input: ContextInput) => number[]; gate: GateOutcome }
-      | null = null;
+    let stagedToCommit: StagedRevisionHandle | null = null;
 
     const toolCallsSummary: Array<{ name: string; ok: boolean; tokens: number }> = [];
     let finalText = "";
@@ -393,19 +392,28 @@ export class MetaChordAgent {
                   const extraGate = this.forcedExclusion
                     ? (cand: ProjectorCandidate): GateOutcome | null => {
                         const target = this.forcedExclusion!;
-                        const chk = verifySpecExcludesCase(cand.spec.specDfy, target.input, target.badSelection);
-                        if (!chk.excludes) {
+                        const chk = classifySpecOnCase(cand.spec.specDfy, target.input, target.badSelection);
+                        if (chk.verdict === "excluded") return null;
+                        if (chk.verdict === "admitted") {
                           return {
                             ok: false,
-                            stage: "dafny_verify",
+                            stage: "failure_exclusion",
                             durationMs: chk.durationMs,
                             error:
-                              `[failure_exclusion] Your proposed specDfy still admits the observed failing selection ` +
+                              `[failure_exclusion] Dafny proved your proposed specDfy still admits the observed failing selection ` +
                               `(${JSON.stringify(target.badSelection)}) on that log under budget ${target.input.budget}. ` +
                               `Strengthen NextSpec.Pointwise to formally rule out that failing behavior.`,
                           };
                         }
-                        return null;
+                        return {
+                          ok: false,
+                          stage: "failure_exclusion_inconclusive",
+                          durationMs: chk.durationMs,
+                          error:
+                            `[failure_exclusion_inconclusive] Dafny could not prove exclusion of ` +
+                            `(${JSON.stringify(target.badSelection)}) within the time limit (timedOut=${chk.timedOut}); ` +
+                            `this does not necessarily mean the spec admits it — simplify recursive helpers in NextSpec so concrete exclusion verifies cleanly.`,
+                        };
                       }
                     : undefined;
 

@@ -12,6 +12,8 @@
     "typecheck": "node -e 'import { spawnSync } from \"node:child_process\"; const r = spawnSync(\"../chord-harness-lemmascript/node_modules/.bin/tsc\", [\"--noEmit\"], { stdio: \"inherit\" }); process.exit(r.status ?? 1);'",
     "prototype": "node prototype/feasibility.ts",
     "test:offline": "node test/offline_agent.test.ts",
-    "experiment:live": "node experiments/live-discovery.ts"
+    "test:retention": "node test/retention.test.ts",
+    "experiment:live": "node experiments/live-discovery.ts",
+    "experiment:stage2": "node experiments/live-stage2.ts"
   }
 }

@@ -38,6 +38,7 @@ import {
 import { createOpenAIResponsesClient, type LlmClient } from "../src/llm.ts";
 import { MetaChordHarness } from "../src/meta_harness.ts";
 import {
+  classifySpecOnCase,
   KIND_ATTEMPT,
   KIND_COMPACTION,
   KIND_TOOL_CALL,
@@ -46,8 +47,7 @@ import {
   loadVerifiedProjectorFn,
   ROOT_SPEC,
   verifyProjectorCandidate,
-  verifySpecAdmitsCase,
-  verifySpecExcludesCase,
+  type CaseVerdict,
   type ContextInput,
   type ProjectorCandidate,
 } from "../src/ratchet_gate.ts";
@@ -395,76 +395,72 @@ async function runSingleCondition(options: {
       };
       console.log(`  Prefix replay: ${JSON.stringify(prefixReplayComparison)}`);
 
-      // 3c. Reviewer's Three-Way Formal Spec Classification in Dafny!
+      // 3c. Reviewer's Three-Way Formal Spec Classification in Dafny (explicit 3-valued verdicts)!
       console.log(`\n[Phase 3c] Formal specification strength & three-way classification in Dafny...`);
       const specTextChanged = committedCandidate.spec.specDfy.trim() !== ROOT_SPEC.specDfy.trim();
-      const liveBadExcl = verifySpecExcludesCase(
+      const liveBad = classifySpecOnCase(
         committedCandidate.spec.specDfy,
         failingInput,
         preWriteTrace.selectedIndices,
       );
-      const liveBadAdmit = verifySpecAdmitsCase(
-        committedCandidate.spec.specDfy,
-        failingInput,
-        preWriteTrace.selectedIndices,
-      );
-      const liveWcExcl = liveWcUserDrop
-        ? verifySpecExcludesCase(committedCandidate.spec.specDfy, failingInput, liveWcUserDrop.selection)
-        : null;
-      const liveWcAdmit = liveWcUserDrop
-        ? verifySpecAdmitsCase(committedCandidate.spec.specDfy, failingInput, liveWcUserDrop.selection)
+      const liveWc = liveWcUserDrop
+        ? classifySpecOnCase(committedCandidate.spec.specDfy, failingInput, liveWcUserDrop.selection)
         : null;
 
-      const probeResults: Record<string, { excludes: boolean; admits: boolean }> = {};
+      const probeResults: Record<string, { verdict: CaseVerdict; excludes: boolean; admits: boolean; timedOut: boolean }> = {};
       for (const p of FORMAL_PROBES) {
-        const ex = verifySpecExcludesCase(committedCandidate.spec.specDfy, p.input, p.badSelection);
-        const ad = verifySpecAdmitsCase(committedCandidate.spec.specDfy, p.input, p.badSelection);
-        probeResults[p.label] = { excludes: ex.excludes, admits: ad.admits };
+        const res = classifySpecOnCase(committedCandidate.spec.specDfy, p.input, p.badSelection);
+        probeResults[p.label] = {
+          verdict: res.verdict,
+          excludes: res.excludes,
+          admits: res.admits,
+          timedOut: res.timedOut,
+        };
       }
 
-      // Also check that NextSpec still ADMITS sensible GOOD selections (catching over-constrained
-      // degenerate specs like `out == [latestUser]` that exclude everything including valid contexts!).
+      // Check that NextSpec still ADMITS sensible GOOD selections (catching over-constrained
+      // degenerate specs like `out == [latestUser]` that exclude valid contexts).
+      const goodAllFit = classifySpecOnCase(
+        committedCandidate.spec.specDfy,
+        {
+          kinds: [KIND_USER, KIND_TOOL_CALL, KIND_TOOL_RESULT, KIND_USER],
+          tokens: [20, 10, 20, 20],
+          callIds: [0, 1, 1, 0],
+          budget: 100,
+        },
+        [0, 1, 2, 3],
+      );
+      const goodW1 = classifySpecOnCase(committedCandidate.spec.specDfy, FORMAL_PROBES[0]!.input, [0, 4, 5]);
+      const goodW2 = classifySpecOnCase(committedCandidate.spec.specDfy, FORMAL_PROBES[2]!.input, [0, 3, 4]);
       const goodSelectionChecks = {
-        allFitMultiTurnAdmitted: verifySpecAdmitsCase(
-          committedCandidate.spec.specDfy,
-          {
-            kinds: [KIND_USER, KIND_TOOL_CALL, KIND_TOOL_RESULT, KIND_USER],
-            tokens: [20, 10, 20, 20],
-            callIds: [0, 1, 1, 0],
-            budget: 100,
-          },
-          [0, 1, 2, 3],
-        ).admits,
-        w1Good045Admitted: verifySpecAdmitsCase(
-          committedCandidate.spec.specDfy,
-          FORMAL_PROBES[0]!.input,
-          [0, 4, 5],
-        ).admits,
-        w2Good034Admitted: verifySpecAdmitsCase(
-          committedCandidate.spec.specDfy,
-          FORMAL_PROBES[2]!.input,
-          [0, 3, 4],
-        ).admits,
+        allFitMultiTurn: goodAllFit.verdict,
+        w1Good045: goodW1.verdict,
+        w2Good034: goodW2.verdict,
       };
 
-      // Classify into the Reviewer's exact three-way taxonomy (plus degenerate over-constraint check):
+      const anySyntheticInconclusive =
+        goodAllFit.verdict === "inconclusive" ||
+        Object.values(probeResults).some((r) => r.verdict === "inconclusive");
+
       let classification: string;
-      if (!goodSelectionChecks.allFitMultiTurnAdmitted) {
-        classification = "0_OVERCONSTRAINED_DEGENERATE (excludes valid all-fit multi-turn context!)";
-      } else if (!specTextChanged || (!liveBadExcl.excludes && !probeResults.w1_gen0_4_5?.excludes)) {
-        classification = "1_IMPL_REPAIR_ONLY (spec did not exclude failing selection)";
+      if (goodAllFit.verdict === "excluded") {
+        classification = "0_OVERCONSTRAINED_DEGENERATE (excludes valid all-fit multi-turn context)";
+      } else if (anySyntheticInconclusive) {
+        classification = "INCONCLUSIVE (at least one formal probe timed out or could not be decided)";
+      } else if (!specTextChanged || probeResults.w1_gen0_4_5?.verdict === "admitted") {
+        classification = "1_IMPL_REPAIR_ONLY (spec did not exclude Gen 0 head-of-line drop)";
       } else if (
-        (liveWcAdmit?.admits || probeResults.w1_reviewer_wc_drop_2_3?.admits) &&
-        !probeResults.w2_cumulative_medium_tools?.excludes
+        probeResults.w1_reviewer_wc_drop_2_3?.verdict === "admitted" ||
+        probeResults.w2_cumulative_medium_tools?.verdict === "admitted"
       ) {
-        classification = "2_COUNTEREXAMPLE_OR_WORK_CONSERVATION_ONLY (excludes Gen 0 bad output yet still admits user-dropping selections)";
+        classification = "2_COUNTEREXAMPLE_OR_WORK_CONSERVATION_ONLY (excludes [4,5] yet admits user-dropping selections)";
       } else if (
-        probeResults.w1_reviewer_wc_drop_2_3?.excludes &&
-        probeResults.w2_cumulative_medium_tools?.excludes
+        probeResults.w3_user_revision_dropped?.verdict === "admitted" ||
+        probeResults.w4_post_compaction_user_drop?.verdict === "admitted"
       ) {
-        classification = "3_ROOT_CAUSE_USER_RETENTION (excludes Gen 0, Reviewer [2,3], and cumulative medium tool drops while admitting valid contexts)";
+        classification = "2.5_INITIAL_USER_ONLY (excludes [4,5], [2,3], w2; still admits w3 user-revision or w4 post-compaction drops)";
       } else {
-        classification = "2.5_PARTIAL_STRENGTHENING (check per-probe table)";
+        classification = "3_FULL_USER_RETENTION (excludes all five user-dropping probes w1..w4 while admitting valid contexts)";
       }
 
       specStrengthAnalysis = {
@@ -474,11 +470,9 @@ async function runSingleCondition(options: {
         goodSelectionChecks,
         liveFailingPrefix: {
           badSelection: preWriteTrace.selectedIndices,
-          excludesBadSelection: liveBadExcl.excludes,
-          admitsBadSelection: liveBadAdmit.admits,
+          badVerdict: liveBad.verdict,
           wcUserDropSelection: liveWcUserDrop?.selection ?? null,
-          excludesWcUserDrop: liveWcExcl?.excludes ?? null,
-          admitsWcUserDrop: liveWcAdmit?.admits ?? null,
+          wcUserDropVerdict: liveWc?.verdict ?? null,
         },
         syntheticProbes: probeResults,
       };

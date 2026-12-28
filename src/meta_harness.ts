@@ -226,11 +226,32 @@ export const DEFAULT_SHADOW_PROBES: readonly ShadowProbe[] = [
   },
 ];
 
+export interface StagedRevisionHandle {
+  readonly token: string;
+  readonly baseEpoch: number;
+  readonly baseWorldGen: number;
+  readonly candidateId: string;
+  readonly specName: string;
+}
+
+interface InternalStagedRecord {
+  readonly baseEpoch: number;
+  readonly baseWorldGen: number;
+  readonly baseSpecHash: string;
+  readonly candidate: ProjectorCandidate;
+  readonly fn: (input: ContextInput) => number[];
+  readonly gate: GateOutcome;
+  consumed: boolean;
+}
+
 export class MetaChordHarness {
   private readonly chord = new Chord<MetaServices>();
   private readonly sessionId: string;
   private readonly shadowProbes: readonly ShadowProbe[];
   private readonly history: VerifiedGeneration[] = [];
+  private readonly stagedRecords = new Map<string, InternalStagedRecord>();
+  private genEpoch = 0;
+  private nextStageSeq = 1;
 
   constructor(options: { sessionId?: string; shadowProbes?: readonly ShadowProbe[] } = {}) {
     this.sessionId = options.sessionId ?? "session-1";
@@ -272,6 +293,7 @@ export class MetaChordHarness {
       createSessionStoreModule(this.sessionId),
       createProjectorModule(gen0, fn),
     ]);
+    this.genEpoch++;
     this.history.push({ rev: 0, worldGen: commit.generation, candidate: gen0, fn });
     return {
       ok: true,
@@ -284,121 +306,190 @@ export class MetaChordHarness {
   }
 
   /**
-   * Verify a candidate through Gate 1 (Dafny ratchet) and Gate 2 (isolated Worker shadowGate)
-   * WITHOUT committing yet — safe to invoke inside a pinned `chord.run()` turn so the agent
-   * can iterate on diagnostics before committing atomically at the turn boundary.
+   * Verify a candidate through:
+   *   1. Gate 1 (`preBootGate`): static audit + `lsc gen-check` + Dafny ratchet proof
+   *      (`NextSpec ==> ActiveSpec ==> RootObligation` + realizability) BEFORE booting any Worker,
+   *   2. Gate 2 (`shadowGate`): isolated `env: {}` Worker liveness/non-overflow sanity probes (~25ms),
+   *   3. Optional `extraGate` (e.g. Condition B `failure_exclusion`), AFTER fast `shadowGate` so
+   *      degenerate shortcuts get crisp `shadow_failed` diagnostics rather than slow exclusion checks.
+   *
+   * Returns an unforgeable, epoch-bound `StagedRevisionHandle` that can ONLY commit while the
+   * harness remains on the exact `(genEpoch, worldGen, specHash)` verified against.
    */
   async verifyAndStageCandidate(
     candidate: ProjectorCandidate,
     extraGate?: (candidate: ProjectorCandidate) => GateOutcome | null,
   ): Promise<
-    | { readonly ok: true; readonly gate: GateOutcome; readonly staged: { candidate: ProjectorCandidate; fn: (input: ContextInput) => number[]; gate: GateOutcome } }
+    | { readonly ok: true; readonly gate: GateOutcome; readonly staged: StagedRevisionHandle }
     | { readonly ok: false; readonly gate: GateOutcome }
   > {
     const cur = this.activeGen();
+    const baseEpoch = this.genEpoch;
+    const baseWorldGen = cur.worldGen;
+    const baseSpecHash = sha256(cur.candidate.spec.specDfy);
+    const frozenCandidate: ProjectorCandidate = structuredClone(candidate);
+
     const gate1 = verifyProjectorCandidate({
       prevSpecDfy: cur.candidate.spec.specDfy,
-      nextSpecDfy: candidate.spec.specDfy,
-      sourceTs: candidate.sourceTs,
-      proofDfy: candidate.proofDfy,
+      nextSpecDfy: frozenCandidate.spec.specDfy,
+      sourceTs: frozenCandidate.sourceTs,
+      proofDfy: frozenCandidate.proofDfy,
     });
     if (!gate1.ok) return { ok: false, gate: gate1 };
+
+    const gate2 = await runShadowProbes(frozenCandidate.sourceTs, this.shadowProbes);
+    if (!gate2.ok) return { ok: false, gate: gate2 };
+
     if (extraGate) {
-      const extra = extraGate(candidate);
+      const extra = extraGate(frozenCandidate);
       if (extra && !extra.ok) return { ok: false, gate: extra };
     }
-    const gate2 = await runShadowProbes(candidate.sourceTs, this.shadowProbes);
-    if (!gate2.ok) return { ok: false, gate: gate2 };
-    const fn = await loadVerifiedProjectorFn(candidate.sourceTs);
-    return { ok: true, gate: gate1, staged: { candidate, fn, gate: gate1 } };
-  }
 
-  /**
-   * Commit a previously verified staged candidate outside `chord.run()` (turn boundary),
-   * replacing ONLY `context-projector` while keeping `session-store` tied.
-   */
-  async commitStaged(staged: {
-    candidate: ProjectorCandidate;
-    fn: (input: ContextInput) => number[];
-    gate: GateOutcome;
-  }): Promise<RevisionOutcome> {
-    const commit = await this.chord.commit([
-      createSessionStoreModule(this.sessionId),
-      createProjectorModule(staged.candidate, staged.fn),
-    ]);
-    this.history.push({
-      rev: this.history.length,
-      worldGen: commit.generation,
-      candidate: staged.candidate,
-      fn: staged.fn,
+    const fn = await loadVerifiedProjectorFn(frozenCandidate.sourceTs);
+    const token = `staged_${baseEpoch}_${this.nextStageSeq++}`;
+    this.stagedRecords.set(token, {
+      baseEpoch,
+      baseWorldGen,
+      baseSpecHash,
+      candidate: frozenCandidate,
+      fn,
+      gate: gate1,
+      consumed: false,
     });
     return {
       ok: true,
-      gate: staged.gate,
-      commit,
-      activeSpecName: staged.candidate.spec.specName,
-      activeProjectorId: staged.candidate.id,
-      sessionStoreRetained: commit.retained.includes("session-store"),
+      gate: gate1,
+      staged: {
+        token,
+        baseEpoch,
+        baseWorldGen,
+        candidateId: frozenCandidate.id,
+        specName: frozenCandidate.spec.specName,
+      },
     };
+  }
+
+  /**
+   * Commit a previously verified staged handle outside `chord.run()` (turn boundary).
+   * Enforces single-use, unforgeable token validity AND exact `(genEpoch, worldGen, specHash)`
+   * freshness atomically inside Chord's pre-acquire `gate` so a stale staged revision can NEVER
+   * undo a ratchet or bypass rollback.
+   */
+  async commitStaged(handle: StagedRevisionHandle): Promise<RevisionOutcome> {
+    const cur = this.activeGen();
+    const rec = this.stagedRecords.get(handle.token);
+    const rejectStale = (reason: string): RevisionOutcome => ({
+      ok: false,
+      gate: { ok: false, stage: "stale_staged", durationMs: 0, error: reason },
+      activeSpecName: cur.candidate.spec.specName,
+      activeProjectorId: cur.candidate.id,
+    });
+
+    if (!rec) {
+      return rejectStale(`Unknown or forged staged revision handle "${handle.token}"`);
+    }
+    if (rec.consumed) {
+      return rejectStale(`Staged revision handle "${handle.token}" was already consumed`);
+    }
+    if (
+      rec.baseEpoch !== this.genEpoch ||
+      rec.baseWorldGen !== cur.worldGen ||
+      rec.baseSpecHash !== sha256(cur.candidate.spec.specDfy)
+    ) {
+      rec.consumed = true;
+      this.stagedRecords.delete(handle.token);
+      return rejectStale(
+        `Stale staged revision: verified against epoch=${rec.baseEpoch}/worldGen=${rec.baseWorldGen}, ` +
+          `but active is epoch=${this.genEpoch}/worldGen=${cur.worldGen}`,
+      );
+    }
+
+    let staleReason: string | null = null;
+    try {
+      const commit = await this.chord.commit(
+        [
+          createSessionStoreModule(this.sessionId),
+          createProjectorModule(rec.candidate, rec.fn),
+        ],
+        {
+          gate: () => {
+            const live = this.activeGen();
+            if (
+              rec.consumed ||
+              rec.baseEpoch !== this.genEpoch ||
+              rec.baseWorldGen !== live.worldGen ||
+              rec.baseSpecHash !== sha256(live.candidate.spec.specDfy)
+            ) {
+              staleReason =
+                `Stale staged revision at commit gate: verified against epoch=${rec.baseEpoch}/worldGen=${rec.baseWorldGen}, ` +
+                `active is epoch=${this.genEpoch}/worldGen=${live.worldGen}`;
+              return { ok: false, reason: staleReason };
+            }
+            return { ok: true };
+          },
+        },
+      );
+      rec.consumed = true;
+      this.stagedRecords.delete(handle.token);
+      this.genEpoch++;
+      this.history.push({
+        rev: this.history.length,
+        worldGen: commit.generation,
+        candidate: rec.candidate,
+        fn: rec.fn,
+      });
+      return {
+        ok: true,
+        gate: rec.gate,
+        commit,
+        activeSpecName: rec.candidate.spec.specName,
+        activeProjectorId: rec.candidate.id,
+        sessionStoreRetained: commit.retained.includes("session-store"),
+      };
+    } catch (err) {
+      rec.consumed = true;
+      this.stagedRecords.delete(handle.token);
+      const latest = this.activeGen();
+      return {
+        ok: false,
+        gate: {
+          ok: false,
+          stage: "stale_staged",
+          durationMs: 0,
+          error: staleReason ?? (err instanceof Error ? err.message : String(err)),
+        },
+        activeSpecName: latest.candidate.spec.specName,
+        activeProjectorId: latest.candidate.id,
+      };
+    }
   }
 
   /**
    * Two-gate reflective self-modification (called outside any pinned `chord.run()` turn):
    *   1. Gate 1 (`preBootGate`): Dafny checks `NextSpec ==> ActiveSpec ==> RootObligation`
    *      and `selectContext` realizes `NextSpec` before any candidate code runs.
-   *   2. Gate 2 (`shadowGate`): isolated `env: {}` Worker verifies liveness/sanity probes.
+   *   2. Gate 2 (`shadowGate`): isolated `env: {}` Worker verifies liveness/non-overflow probes.
    *   3. Atomic `chord.commit`: replaces ONLY `context-projector` while retaining tied `session-store`.
    */
   async proposeRevision(candidate: ProjectorCandidate): Promise<RevisionOutcome> {
     const cur = this.activeGen();
-    const gate1 = verifyProjectorCandidate({
-      prevSpecDfy: cur.candidate.spec.specDfy,
-      nextSpecDfy: candidate.spec.specDfy,
-      sourceTs: candidate.sourceTs,
-      proofDfy: candidate.proofDfy,
-    });
-    if (!gate1.ok) {
+    const staged = await this.verifyAndStageCandidate(candidate);
+    if (!staged.ok) {
       return {
         ok: false,
-        gate: gate1,
+        gate: staged.gate,
         activeSpecName: cur.candidate.spec.specName,
         activeProjectorId: cur.candidate.id,
       };
     }
-    const gate2 = await runShadowProbes(candidate.sourceTs, this.shadowProbes);
-    if (!gate2.ok) {
-      return {
-        ok: false,
-        gate: gate2,
-        activeSpecName: cur.candidate.spec.specName,
-        activeProjectorId: cur.candidate.id,
-      };
-    }
-    const fn = await loadVerifiedProjectorFn(candidate.sourceTs);
-    const commit = await this.chord.commit([
-      createSessionStoreModule(this.sessionId),
-      createProjectorModule(candidate, fn),
-    ]);
-    this.history.push({
-      rev: this.history.length,
-      worldGen: commit.generation,
-      candidate,
-      fn,
-    });
-    return {
-      ok: true,
-      gate: gate1,
-      commit,
-      activeSpecName: candidate.spec.specName,
-      activeProjectorId: candidate.id,
-      sessionStoreRetained: commit.retained.includes("session-store"),
-    };
+    return this.commitStaged(staged.staged);
   }
 
   /**
    * Host-only unbrickable rollback (never exposed as an agent tool):
    * Restores the previous verified generation — BOTH its code AND its active specification —
    * falling back safely to the permanent Gen 0 keel, while keeping `session-store` tied.
+   * Also increments `genEpoch`, invalidating any previously staged revisions!
    */
   async rollback(): Promise<{
     readonly worldGen: number;
@@ -421,6 +512,8 @@ export class MetaChordHarness {
       createSessionStoreModule(this.sessionId),
       createProjectorModule(prev.candidate, prev.fn),
     ]);
+    this.genEpoch++;
+    this.stagedRecords.clear();
     return {
       worldGen: commit.generation,
       activeSpecName: prev.candidate.spec.specName,
