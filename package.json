@@ -1,0 +1,17 @@
+{
+  "name": "metachord-lemmascript",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Experimental reflective agent harness combining Chord live composition with Theseus specification ratcheting.",
+  "license": "MIT",
+  "type": "module",
+  "dependencies": {
+    "chord-lemmascript": "file:../chord-lemmascript"
+  },
+  "scripts": {
+    "typecheck": "node -e 'import { spawnSync } from \"node:child_process\"; const r = spawnSync(\"../chord-harness-lemmascript/node_modules/.bin/tsc\", [\"--noEmit\"], { stdio: \"inherit\" }); process.exit(r.status ?? 1);'",
+    "prototype": "node prototype/feasibility.ts",
+    "test:offline": "node test/offline_agent.test.ts",
+    "experiment:live": "node experiments/live-discovery.ts"
+  }
+}
