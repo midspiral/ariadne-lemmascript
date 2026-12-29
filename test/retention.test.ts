@@ -147,6 +147,11 @@ lemma Theorem_Trial2_OversizedLogOnlyZero(
       assert false;
     }
     assert out[1] == 1;
+    // Spell out the pairing step on the tail; without it the proof is solver-seed sensitive.
+    assert out[1..][0] == 1;
+    assert RootObligation.AreSelectedToolCallsPaired(ks, cs, out[1..]);
+    assert |out[1..]| >= 2 && ks[out[1..][1]] == 5;
+    assert out[1..][1] == out[2];
     assert |out| >= 3 && out[2] == 2;
     assert out[1..] == [1] + out[2..];
     assert out[2..][0] == 2;
