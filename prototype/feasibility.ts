@@ -1,5 +1,5 @@
 /**
- * Executable Feasibility Prototype (`metachord-lemmascript`)
+ * Executable Feasibility Prototype (`ariadne-lemmascript`)
  *
  * Exercises the single-control-plane architecture (Chord + Theseus ratchet + Worker shadowGate)
  * end-to-end with real `lsc gen-check`, real `dafny verify --verify-included-files`, real
@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 
-import { encodeLogForKernel, MetaChordHarness } from "../src/meta_harness.ts";
+import { encodeLogForKernel, AriadneHarness } from "../src/meta_harness.ts";
 import { verifySpecExcludesCase } from "../src/ratchet_gate.ts";
 import {
   GEN0_RECENCY_SUFFIX,
@@ -21,8 +21,8 @@ import {
 } from "./candidates.ts";
 
 async function main() {
-  console.log("=== MetaChord Feasibility Prototype (Chord + Ratcheting Proof Gate) ===\n");
-  const harness = new MetaChordHarness({ sessionId: "live-session-1" });
+  console.log("=== Ariadne Feasibility Prototype (Chord + Ratcheting Proof Gate) ===\n");
+  const harness = new AriadneHarness({ sessionId: "live-session-1" });
 
   try {
     // 1. Boot Gen 0 (`recency-suffix` under P0:root)

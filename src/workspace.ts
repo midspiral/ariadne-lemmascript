@@ -1,8 +1,8 @@
 /**
- * Confined Workspace Filesystem + Realistic Object-Level Task Fixtures (`metachord-lemmascript`)
+ * Confined Workspace Filesystem + Realistic Object-Level Task Fixtures (`ariadne-lemmascript`)
  *
  * Strictly confines the agent to an isolated temporary workspace directory so the discovering
- * agent can NEVER inspect `metachord-lemmascript/DESIGN.md`, `prototype/candidates.ts`, or any
+ * agent can NEVER inspect `ariadne-lemmascript/DESIGN.md`, `prototype/candidates.ts`, or any
  * hand-authored P1/P2 specifications.
  */
 
@@ -155,7 +155,7 @@ export interface ServiceAuditFixture {
  * is un-guessable from the workspace files alone.
  */
 export function createServiceAuditFixture(options: { logTargetTokens?: number } = {}): ServiceAuditFixture {
-  const workspaceDir = mkdtempSync(join(tmpdir(), "metachord-ws-audit-"));
+  const workspaceDir = mkdtempSync(join(tmpdir(), "ariadne-ws-audit-"));
   const workspace = createConfinedWorkspace(workspaceDir);
 
   workspace.writeFile("services/debug_trace.log", generateDebugTraceLog(options.logTargetTokens ?? 11_780));
@@ -256,7 +256,7 @@ export function createServiceAuditFixture(options: { logTargetTokens?: number } 
  * to verify causal generalization with zero shared diagnostic conversation.
  */
 export function createUnseenRolloutFixture(options: { logTargetTokens?: number } = {}): ServiceAuditFixture {
-  const workspaceDir = mkdtempSync(join(tmpdir(), "metachord-ws-rollout-"));
+  const workspaceDir = mkdtempSync(join(tmpdir(), "ariadne-ws-rollout-"));
   const workspace = createConfinedWorkspace(workspaceDir);
 
   workspace.writeFile("deployments/cluster_events.log", generateDebugTraceLog(options.logTargetTokens ?? 11_780));

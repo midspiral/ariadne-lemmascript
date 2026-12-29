@@ -1,8 +1,8 @@
-# Design: `metachord-lemmascript`
+# Design: `ariadne-lemmascript`
 
 > **Research question:** Can a live agent diagnose an inadequacy in its own operating infrastructure from an ordinary task failure, formulate a strictly stronger formal correctness obligation without being given the solution, and hot-swap both code and obligation while continuing to operate on the same live session?
 
-This document explores the architecture and design space for `metachord-lemmascript`, recommends **one concrete, executable experiment** (with an independently motivated alternative to the prompt packer), reports findings from a runnable feasibility prototype (`npm run prototype`), and defines explicit success/failure criteria before committing to full implementation.
+This document explores the architecture and design space for `ariadne-lemmascript`, recommends **one concrete, executable experiment** (with an independently motivated alternative to the prompt packer), reports findings from a runnable feasibility prototype (`npm run prototype`), and defines explicit success/failure criteria before committing to full implementation.
 
 Both upstream repositories (`chord-lemmascript`, `chord-harness-lemmascript`, `theseus-lemmascript`) remain untouched.
 
@@ -12,7 +12,7 @@ Both upstream repositories (`chord-lemmascript`, `chord-harness-lemmascript`, `t
 
 `chord-lemmascript` (`Chord`) and `theseus-lemmascript` (`Vessel`) overlap heavily in their control planes:
 
-| Concern | `chord-lemmascript` (`Chord`) | `theseus-lemmascript` (`Vessel`) | Verdict for `metachord` |
+| Concern | `chord-lemmascript` (`Chord`) | `theseus-lemmascript` (`Vessel`) | Verdict for `ariadne` |
 |---|---|---|---|
 | **Generations & RCU** | Immutable `World_k`, `chord.run()` turn pinning, Dafny/TLC verified | `GenRecord`/`Blueprint`, `runStep()` pinning, Dafny/TLC verified | **Use `Chord` alone.** Nesting them creates dual generation counters, dual RCU pinners, and split-brain lifecycles. |
 | **Resource continuity** | Dependency-closed maximal tied-note retention (`diffWorlds`) | Flat host `cells` map | **Use `Chord`.** Tied `session-store` and `workspace-fs` survive infrastructure upgrades continuously (`acquiredGen = 1`). |
@@ -47,7 +47,7 @@ We evaluated four operating-infrastructure targets inside a Chord agent harness 
   1. Candidate 1's failure occurs through ordinary agent execution (no plugin needs to self-declare higher priority than workspace rules).
   2. Candidate 1's coupled `P0` invariants (`AreToolCallsPaired` + `StrictlyIncreasing` + `CompactionBarrier` + `BudgetBounded`) create sharper proof friction than `SwapInvariant` (which becomes largely automatic once any candidate calls Gen 0's canonical `sortSections` first).
   3. Candidate 1 directly tests Chord's tied-note continuity as a recovery mechanism (recovering forgotten turns in-session).
-  *(However, if directly ratcheting on top of Chord's `HostObligation_SwapInvariant` is the primary priority, Hint-Free Candidate 2 is an equally clean second choice using the exact same `MetaChordHarness` + `RatchetGate` scaffold.)*
+  *(However, if directly ratcheting on top of Chord's `HostObligation_SwapInvariant` is the primary priority, Hint-Free Candidate 2 is an equally clean second choice using the exact same `AriadneHarness` + `RatchetGate` scaffold.)*
 
 ### Candidates Considered and Set Aside
 - **Candidate 3 (Budgeted Tool-Catalog Selector):** Structurally similar to Candidate 2, but failure diagnosis is almost trivial ("tool `write_file` disappeared from my tool list"), leaving little diagnostic depth.
@@ -58,7 +58,7 @@ We evaluated four operating-infrastructure targets inside a Chord agent harness 
 ## 3. Concrete Executable Experiment (`context-projector`)
 
 ### System Under Test
-A minimal reflective `Chord` agent harness (`MetaChordHarness`) with:
+A minimal reflective `Chord` agent harness (`AriadneHarness`) with:
 - **Tied stateful resources:** `session-store` (append-only event log, never reset on projector upgrades) and `workspace-fs` (confined workspace).
 - **Standard Chord spaces:** `tools` (`read_file`, `list_dir`, `grep_files`, `write_file`, plus diagnostic tools `inspect_harness` and `propose_projector_revision`), monotonic `tool-guards`.
 - **Reflective verified service:** `context-projector` (`selectContext({ kinds, tokens, callIds, budget }): number[]`) governed by `specs/root.dfy` (`P0`) + `specs/harness.dfy` + `src/ratchet_gate.ts` + `src/shadow_worker.mjs`.
@@ -95,7 +95,7 @@ A minimal reflective `Chord` agent harness (`MetaChordHarness`) with:
 
 ## 4. What This Adds Beyond Theseus and Chord Independently
 
-| Dimension | `theseus-lemmascript` (`llm-ratchet`) | `chord-harness-lemmascript` | `metachord-lemmascript` |
+| Dimension | `theseus-lemmascript` (`llm-ratchet`) | `chord-harness-lemmascript` | `ariadne-lemmascript` |
 |---|---|---|---|
 | **Reflective loop** | External host LLM loop modifies a toy `allocate` function the LLM does not run on | Strictly host-driven reloads (`DESIGN.md §7.3`); agent cannot revise harness | **Endogenous reflection:** agent fails a task caused by its *own* verified infrastructure, diagnoses it, upgrades it, and continues operating on it |
 | **Failure discovery** | Concrete `(requests, budget) -> badAlloc` counterexample handed directly in prompt | No spec discovery; fixed `HostObligation_SwapInvariant` | **Causal localization from task-only error:** agent must trace a workspace failure back to its own context projection |

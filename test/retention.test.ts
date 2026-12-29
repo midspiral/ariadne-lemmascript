@@ -39,7 +39,7 @@ import { fileURLToPath } from "node:url";
 import { replayExactPrefixUnderProjector } from "../src/agent_harness.ts";
 import { loadAssistedStage3Candidate } from "../src/assisted_stage3_proof.ts";
 import { createScriptedLlmClient, parseToolCallContent } from "../src/llm.ts";
-import { DEFAULT_SHADOW_PROBES, encodeLogForKernel, MetaChordHarness, type SessionEvent } from "../src/meta_harness.ts";
+import { DEFAULT_SHADOW_PROBES, encodeLogForKernel, AriadneHarness, type SessionEvent } from "../src/meta_harness.ts";
 import {
   classifySpecOnCase,
   KIND_ASSISTANT,
@@ -94,7 +94,7 @@ function loadArchivedCandidate(
  * MUST equal `[0]`, and any subsequent strengthening `NextSpec ==> Trial2Spec` inherits `out == [0]`.
  */
 function proveTrial2OversizedLockInUniversal(trial2SpecDfy: string): void {
-  const dir = mkdtempSync(join(tmpdir(), "metachord-lockin-"));
+  const dir = mkdtempSync(join(tmpdir(), "ariadne-lockin-"));
   try {
     copyFileSync(ROOT_DFY, join(dir, "root.dfy"));
     writeFileSync(
@@ -192,7 +192,7 @@ lemma Corollary_InheritedRestriction(
 }
 
 async function main() {
-  console.log("=== MetaChord Retention, Gate Security & Stage-2 Counterexample Suite ===\n");
+  console.log("=== Ariadne Retention, Gate Security & Stage-2 Counterexample Suite ===\n");
 
   const trial2 = loadArchivedCandidate(TRIAL2_JSON, (r) => r.winningAttempt);
   const trial3Attempt2 = loadArchivedCandidate(TRIAL3_JSON, (r) => r.phase2.attempts[1]);
@@ -202,7 +202,7 @@ async function main() {
   // -------------------------------------------------------------------------
   // 1. Gate Security: Stale Staged Revision, Double-Use, Forgery & Gate Ordering
   // -------------------------------------------------------------------------
-  const harness = new MetaChordHarness({ sessionId: "gate-security-test" });
+  const harness = new AriadneHarness({ sessionId: "gate-security-test" });
   try {
     const mutableGen0: ProjectorCandidate = structuredClone(GEN0_RECENCY_SUFFIX);
     const b = await harness.boot(mutableGen0);
@@ -285,7 +285,7 @@ async function main() {
     // Concurrent stale-commit regression test (Reviewer bug fix):
     // Stage BOTH hP1 (P1:work-conserving) and hP0 (P0:root) against P0, then race them
     // concurrently via `Promise.all`. Chord rejects the second commit via its gate;
-    // MetaChord MUST check `!commit.ok` so `this.history` is NOT corrupted and a subsequent
+    // Ariadne MUST check `!commit.ok` so `this.history` is NOT corrupted and a subsequent
     // downgrade to P0 is STILL rejected without `rollback()`.
     const raceStageP1 = await harness.verifyAndStageCandidate(GEN1_SKIP_OVERSIZED);
     const raceStageP0 = await harness.verifyAndStageCandidate(GEN0_RECENCY_SUFFIX);
@@ -810,7 +810,7 @@ async function main() {
   }
 
   // Live Chord installation onto Gen 0 -> Trial 2 -> Pair 4 retaining all 90 session events
-  const installHarness = new MetaChordHarness({ sessionId: "assisted-p3-90-events" });
+  const installHarness = new AriadneHarness({ sessionId: "assisted-p3-90-events" });
   try {
     assert.equal((await installHarness.boot(GEN0_RECENCY_SUFFIX)).ok, true);
     assert.equal((await installHarness.proposeRevision(trial2)).ok, true);

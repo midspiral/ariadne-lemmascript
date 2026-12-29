@@ -1,12 +1,15 @@
-# `metachord-lemmascript`
+# `ariadne-lemmascript`
 
-**MetaChord — An experiment in verified self-modification, where an agent rewrites the rules governing its own memory.**
+**Ariadne — An experiment in verified self-modification, where an agent rewrites the rules governing its own memory.**
+
+- **[Theseus](https://github.com/midspiral/theseus-lemmascript)** — *What can a self-modifying system become?*
+- **Ariadne** — *Can it preserve its ability to find its way there?*
 
 > *Can an agent improve its own memory without losing the ability to improve it further?*
 
 Built on [`chord-lemmascript`](https://github.com/midspiral/chord-lemmascript)'s verified live composition (atomic RCU `World` generations and tied resource retention) and [`theseus-lemmascript`](https://github.com/midspiral/theseus-lemmascript)'s monotone specification ratcheting, isolated Worker shadow gate, and host-only unbrickable rollback.
 
-MetaChord studies whether a live coding agent can diagnose forgetting caused by its own `context-projector` infrastructure, formulate strictly stronger formal obligations (`P0 -> P1 -> P2 -> P3`), and hot-swap both code and specification while keeping its live `session-store` intact. Across chained Stage 1–3 live experiments and executable Dafny audits (`Theorems 1–7`), the project separates three dimensions of reflective evolution: **(1) what the specification permits**, **(2) what the agent can verify and install**, and **(3) what information the installed implementation makes available for its next revision**.
+Ariadne studies whether a live coding agent can diagnose forgetting caused by its own `context-projector` infrastructure, formulate strictly stronger formal obligations (`P0 -> P1 -> P2 -> P3`), and hot-swap both code and specification while keeping its live `session-store` intact. Across chained Stage 1–3 live experiments and executable Dafny audits (`Theorems 1–7`), the project separates three dimensions of reflective evolution: **(1) what the specification permits**, **(2) what the agent can verify and install**, and **(3) what information the installed implementation makes available for its next revision**.
 
 Its sharpest illustration is the Stage 3 counterfactual contrast (**`37/37` alongside `0/10`**): after strengthening its own contract (`P2`) in a way that blinded it to tool results, the agent proposed a formally stronger repair (`projector-p3-keep-tail-tool`, verified offline with human-assisted proof completion and byte-identical TS/spec; never installed autonomously) that restores tool feedback on **every** recorded Stage 3 follow-up (`37/37`) and retains all user messages plus the latest affordable tool pair on **every** affordable Stage 2 snapshot (`58/58`) — yet still drops **every** diagnostic trace it requested in the direct overflowing runs (`0/10`) because it calls tools in parallel with `inspect_context_trace` first while retaining only the final tool pair.
 

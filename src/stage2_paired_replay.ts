@@ -35,7 +35,7 @@ import {
 } from "./llm.ts";
 import {
   encodeLogForKernel,
-  MetaChordHarness,
+  AriadneHarness,
   type RevisionOutcome,
   type SessionEvent,
   type StagedRevisionHandle,
@@ -1019,7 +1019,7 @@ export async function runPairedCall12Arm(options: {
   onLog?: (msg: string) => void;
 }): Promise<{
   readonly outcome: PairedArmOutcome;
-  readonly harness: MetaChordHarness;
+  readonly harness: AriadneHarness;
   readonly fixture: ReleasePlanFixture;
   readonly reconstructed: ReconstructedCall12Prefix;
 }> {
@@ -1035,7 +1035,7 @@ export async function runPairedCall12Arm(options: {
   const reconstructed = await reconstructStage2Call12Prefix(fixture, budget);
   const meta = readImmutableMetalevel();
 
-  const harness = new MetaChordHarness({ sessionId: `paired-call12-p${options.pairIndex}-${options.arm}` });
+  const harness = new AriadneHarness({ sessionId: `paired-call12-p${options.pairIndex}-${options.arm}` });
   const b0 = await harness.boot(GEN0_RECENCY_SUFFIX);
   if (!b0.ok) throw new Error(`Gen 0 boot failed: ${b0.gate.error}`);
   const rT2 = await harness.proposeRevision(trial2);

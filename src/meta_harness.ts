@@ -1,5 +1,5 @@
 /**
- * Minimal Single-Control-Plane Reflective Harness (`metachord-lemmascript` Feasibility Prototype)
+ * Minimal Single-Control-Plane Reflective Harness (`ariadne-lemmascript` Feasibility Prototype)
  *
  * Architectural thesis tested here:
  *   - ONE generation & RCU runtime (`chord-lemmascript`) — NOT `Chord` + `Theseus Vessel` combined.
@@ -257,7 +257,7 @@ function snapshotCandidate(candidate: ProjectorCandidate): ProjectorCandidate {
   };
 }
 
-export class MetaChordHarness {
+export class AriadneHarness {
   private readonly chord = new Chord<MetaServices>();
   private readonly sessionId: string;
   private readonly shadowProbes: readonly ShadowProbe[];
@@ -296,7 +296,7 @@ export class MetaChordHarness {
   }
 
   private activeGen(): VerifiedGeneration {
-    if (this.history.length === 0) throw new Error("MetaChordHarness is not booted");
+    if (this.history.length === 0) throw new Error("AriadneHarness is not booted");
     return this.history[this.history.length - 1]!;
   }
 

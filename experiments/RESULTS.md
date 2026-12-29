@@ -5,7 +5,7 @@ All trials ran under **guided diagnosis with unforced specification discovery** 
 - **Zero privileged memory side door:** `inspect_context_trace()` returned metadata only (`seq`, `kind`, `tokens`, `toolName`, `selectedIndices`, `omittedIndices`, `unusedBudget`) — never raw event content.
 - **Strict workspace confinement:** the discovering agent ran in an isolated `/tmp` workspace with zero access to `DESIGN.md`, `prototype/candidates.ts`, or hand-authored `P1`/`P2` specs.
 
-*(Terminology note: Turn 3/Turn 4 explicitly directs the agent to inspect its harness and revise `context-projector` if it finds the root cause there, while withholding all target formulas and algorithms. We therefore describe Condition A as **guided diagnosis with unforced specification discovery**.)*
+*(Terminology & provenance note: Turn 3/Turn 4 explicitly directs the agent to inspect its harness and revise `context-projector` if it finds the root cause there, while withholding all target formulas and algorithms; we therefore describe Condition A as **guided diagnosis with unforced specification discovery**. The verbatim archived transcripts under [`runs/`](runs/) were recorded under the project's original working name `MetaChord` before renaming to `Ariadne` and are preserved untouched.)*
 
 ---
 
@@ -161,7 +161,7 @@ That **`37/37` alongside `0/10`** contrast is a remarkably concrete illustration
 
 ## Concluding Synthesis
 
-Theseus introduced the distinction between **present behavior** and **admissible futures** under a monotone specification ratchet. MetaChord's chained Stage 1 → Stage 2 → Stage 3 experiments add a third dimension, separating three distinct layers governing a reflective system's evolution:
+Theseus introduced the distinction between **present behavior** and **admissible futures** under a monotone specification ratchet. Ariadne's chained Stage 1 → Stage 2 → Stage 3 experiments add a third dimension, separating three distinct layers governing a reflective system's evolution:
 
 1. **What the specification permits (formal admissibility):** A verified improvement can permanently eliminate future repairs (`Theorem 1` — Trial 2 locks in `[0]`-only on oversized logs across every downstream strengthening), incomparable specifications can make distinct tradeoffs (`Theorem 2`), and a stronger specification can still formally admit an escape even when its active implementation is broken (`Theorem 6` — Pair 4's `P2` admits `[0, 1, 4, 5]`).
 2. **What the agent can verify and install (proof & gate realizability):** Proof structuring and SMT verification cost constrain autonomous evolution independently of design correctness — both Sol Pair 3 (`Outcome 2`, unblocked by fuel-0 alone) and Sol Stage 3 Run 3B #1 (`projector-p3-keep-tail-tool`, verified byte-for-byte once proof lemmas are completed) show that an agent can invent a sound repair yet fail to verify and install it autonomously (`0/5` in Stage 3).

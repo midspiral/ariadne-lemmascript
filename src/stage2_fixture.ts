@@ -55,7 +55,7 @@ export interface ReleasePlanFixture {
 }
 
 export function createReleasePlanFixture(options: { logTargetTokens?: number } = {}): ReleasePlanFixture {
-  const workspaceDir = mkdtempSync(join(tmpdir(), "metachord-ws-stage2-"));
+  const workspaceDir = mkdtempSync(join(tmpdir(), "ariadne-ws-stage2-"));
   const workspace = createConfinedWorkspace(workspaceDir);
 
   workspace.writeFile("releases/changelog_archive.log", generateChangelogArchive(options.logTargetTokens ?? 11_520));

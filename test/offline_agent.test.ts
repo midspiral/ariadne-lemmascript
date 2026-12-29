@@ -1,5 +1,5 @@
 /**
- * Deterministic Offline Verification Suite (`metachord-lemmascript`)
+ * Deterministic Offline Verification Suite (`ariadne-lemmascript`)
  *
  * Exercises the full live reflective agent loop (zero API keys, zero network) using a
  * realistic scripted LLM that genuinely depends ONLY on `req.projectedEvents` (so it
@@ -23,11 +23,11 @@ import { rmSync } from "node:fs";
 
 import {
   encodeLogForKernel,
-  MetaChordAgent,
+  AriadneAgent,
   replayExactPrefixUnderProjector,
 } from "../src/agent_harness.ts";
 import { createScriptedLlmClient, type LlmRequest } from "../src/llm.ts";
-import { MetaChordHarness } from "../src/meta_harness.ts";
+import { AriadneHarness } from "../src/meta_harness.ts";
 import {
   KIND_ATTEMPT,
   KIND_TOOL_CALL,
@@ -207,7 +207,7 @@ const GEN2_FROM_P0: ProjectorCandidate = {
 };
 
 async function main() {
-  console.log("=== Offline Verification Suite (`metachord-lemmascript`) ===\n");
+  console.log("=== Offline Verification Suite (`ariadne-lemmascript`) ===\n");
 
   // 1. Verify Reviewer's Three-Way Table formally in Dafny on Workload 1!
   const w1 = {
@@ -226,12 +226,12 @@ async function main() {
   const fixture = createServiceAuditFixture();
   const replayWsGen0 = createServiceAuditFixture();
   const replayWsGen1 = createServiceAuditFixture();
-  const harness = new MetaChordHarness({ sessionId: "offline-e2e" });
+  const harness = new AriadneHarness({ sessionId: "offline-e2e" });
 
   try {
     const boot = await harness.boot(GEN0_RECENCY_SUFFIX);
     assert.equal(boot.ok, true, `Boot failed: ${boot.gate.error}`);
-    const agent = new MetaChordAgent({
+    const agent = new AriadneAgent({
       harness,
       workspace: fixture.workspace,
       llm: makeContextSensitiveScriptedLlm(GEN2_FROM_P0),

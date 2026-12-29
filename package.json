@@ -1,8 +1,8 @@
 {
-  "name": "metachord-lemmascript",
+  "name": "ariadne-lemmascript",
   "version": "0.1.0",
   "private": true,
-  "description": "MetaChord — An experiment in verified self-modification, where an agent rewrites the rules governing its own memory.",
+  "description": "Ariadne — An experiment in verified self-modification, where an agent rewrites the rules governing its own memory.",
   "license": "MIT",
   "type": "module",
   "dependencies": {

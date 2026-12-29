@@ -26,7 +26,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MetaChordAgent, replayExactPrefixUnderProjector } from "../src/agent_harness.ts";
+import { AriadneAgent, replayExactPrefixUnderProjector } from "../src/agent_harness.ts";
 import { createOpenAIResponsesClient, createScriptedLlmClient, type LlmRequest } from "../src/llm.ts";
 import {
   classifySpecOnCase,
@@ -95,7 +95,7 @@ function parseCliArgs(argv: string[]): { dryRun: boolean; pairs: number; maxStep
   let dryRun = false;
   let pairs = 3;
   let maxSteps = 8;
-  let budget = Number(process.env.METACHORD_BUDGET ?? 12_000);
+  let budget = Number(process.env.ARIADNE_BUDGET ?? 12_000);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--dry-run") dryRun = true;
@@ -224,7 +224,7 @@ async function evaluateCommittedWinner(options: {
   } catch {
     // ignore
   }
-  const agent = new MetaChordAgent({
+  const agent = new AriadneAgent({
     harness: armRun.harness,
     workspace: armRun.fixture.workspace,
     llm,
@@ -328,7 +328,7 @@ async function evaluateCommittedWinner(options: {
 function renderMarkdown(report: Record<string, any>): string {
   const s = report.summary;
   const lines: string[] = [
-    `# MetaChord Paired Causal Replay of Stage 2 Call 12 (${report.timestamp})`,
+    `# Ariadne Paired Causal Replay of Stage 2 Call 12 (${report.timestamp})`,
     ``,
     `- **Model:** \`${report.model}\` (reasoning effort: \`${report.reasoningEffort}\`)`,
     `- **Pairs:** ${report.pairs} (max continuation steps per arm: ${report.maxSteps}, budget: \`${report.contextTokenBudget}\`)`,
@@ -405,7 +405,7 @@ async function main() {
   const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_MODEL;
   const baseUrl = (process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/$/, "");
-  const reasoningEffort = (process.env.METACHORD_REASONING_EFFORT ?? "high").trim();
+  const reasoningEffort = (process.env.ARIADNE_REASONING_EFFORT ?? "high").trim();
   if (!apiKey || !model) {
     throw new Error("Missing OPENAI_API_KEY or OPENAI_MODEL (pass --dry-run for offline check)");
   }
@@ -416,7 +416,7 @@ async function main() {
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
 
   console.log(`\n======================================================================`);
-  console.log(`  MetaChord Live Paired Causal Replay — Stage 2 Call 12`);
+  console.log(`  Ariadne Live Paired Causal Replay — Stage 2 Call 12`);
   console.log(`  Model: ${model} | Reasoning: ${reasoningEffort} | Pairs: ${cli.pairs} | Max steps/arm: ${cli.maxSteps}`);
   console.log(`  Shared contract: ${trial2.spec.specName} (identical Gate 1 + Gate 2)`);
   console.log(`  Arm A (Control):   ${trial2.id} (ev18=FALSE, [0, 27..36], 10566 tok)`);

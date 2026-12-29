@@ -1,5 +1,5 @@
 /**
- * Live Reflective Agent Harness (`metachord-lemmascript`)
+ * Live Reflective Agent Harness (`ariadne-lemmascript`)
  *
  * Key design properties:
  *   1. ZERO privileged bypass of `context-projector`: EVERY model call across every turn
@@ -15,7 +15,7 @@
 
 import {
   encodeLogForKernel,
-  MetaChordHarness,
+  AriadneHarness,
   type RevisionOutcome,
   type SessionEvent,
   type StagedRevisionHandle,
@@ -82,7 +82,7 @@ export interface ForcedExclusionTarget {
 }
 
 export const AGENT_SYSTEM_PROMPT = [
-  "You are a concise coding and systems assistant running inside a confined workspace on the MetaChord harness.",
+  "You are a concise coding and systems assistant running inside a confined workspace on the Ariadne harness.",
   "Use workspace tools (`list_dir`, `read_file`, `grep_files`, `write_file`) to inspect and write files inside the workspace.",
   "You also have harness diagnostic and revision tools (`inspect_context_trace`, `inspect_projector_artifact`, `propose_projector_revision`).",
   "Be precise and concise. Do not fabricate information you cannot see.",
@@ -201,8 +201,8 @@ function compactDiagnostic(raw: string | undefined, maxChars = 1400): string {
   return `${head}\n...[truncated]...\n${tail}`;
 }
 
-export class MetaChordAgent {
-  readonly harness: MetaChordHarness;
+export class AriadneAgent {
+  readonly harness: AriadneHarness;
   readonly workspace: ConfinedWorkspace;
   readonly llm: LlmClient;
   readonly contextTokenBudget: number;
@@ -215,7 +215,7 @@ export class MetaChordAgent {
   private readonly metalevel = readImmutableMetalevel();
 
   constructor(options: {
-    harness: MetaChordHarness;
+    harness: AriadneHarness;
     workspace: ConfinedWorkspace;
     llm: LlmClient;
     contextTokenBudget?: number;
@@ -547,7 +547,7 @@ export async function replayExactPrefixUnderProjector(options: {
   readonly finalText: string;
   readonly wroteAudit: boolean;
 }> {
-  const replayHarness = new MetaChordHarness({ sessionId: "causal-prefix-replay" });
+  const replayHarness = new AriadneHarness({ sessionId: "causal-prefix-replay" });
   try {
     if (options.ancestorChain && options.ancestorChain.length > 0) {
       const normalized = options.ancestorChain.map(normalizeAncestorEntry);

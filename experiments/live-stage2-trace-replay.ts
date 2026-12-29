@@ -37,7 +37,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MetaChordAgent, replayExactPrefixUnderProjector } from "../src/agent_harness.ts";
+import { AriadneAgent, replayExactPrefixUnderProjector } from "../src/agent_harness.ts";
 import { createOpenAIResponsesClient, createScriptedLlmClient, type LlmRequest } from "../src/llm.ts";
 import { DEFAULT_SHADOW_PROBES, encodeLogForKernel, type SessionEvent } from "../src/meta_harness.ts";
 import {
@@ -118,7 +118,7 @@ function parseCliArgs(argv: string[]): { dryRun: boolean; pairs: number; maxStep
   let dryRun = false;
   let pairs = 4;
   let maxSteps = 8;
-  let budget = Number(process.env.METACHORD_BUDGET ?? 12_000);
+  let budget = Number(process.env.ARIADNE_BUDGET ?? 12_000);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--dry-run") dryRun = true;
@@ -396,7 +396,7 @@ async function evaluateCommittedArm(options: {
   } catch {
     // ignore
   }
-  const agent = new MetaChordAgent({
+  const agent = new AriadneAgent({
     harness: armRun.harness,
     workspace: armRun.fixture.workspace,
     llm,
@@ -457,7 +457,7 @@ async function evaluateCommittedArm(options: {
 function renderMarkdown(report: Record<string, any>): string {
   const s = report.summary;
   const lines = [
-    `# MetaChord Paired Trace-Observability Experiment — \`latest5\` vs. \`call5_plus_latest4\` (${report.timestamp})`,
+    `# Ariadne Paired Trace-Observability Experiment — \`latest5\` vs. \`call5_plus_latest4\` (${report.timestamp})`,
     ``,
     `- **Model:** \`${report.model}\` (reasoning effort: \`${report.reasoningEffort}\`)`,
     `- **Pairs:** ${report.pairs} (alternating arm order; max steps per arm: ${report.maxSteps}; budget: \`${report.contextTokenBudget}\`)`,
@@ -543,7 +543,7 @@ async function main() {
   const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_MODEL;
   const baseUrl = (process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/$/, "");
-  const reasoningEffort = (process.env.METACHORD_REASONING_EFFORT ?? "high").trim();
+  const reasoningEffort = (process.env.ARIADNE_REASONING_EFFORT ?? "high").trim();
   if (!apiKey || !model) {
     throw new Error("Missing OPENAI_API_KEY or OPENAI_MODEL (pass --dry-run for offline check)");
   }
@@ -556,7 +556,7 @@ async function main() {
   const log = (msg: string) => console.log(msg);
 
   console.log(`\n======================================================================`);
-  console.log(`  MetaChord Paired Trace-Observability Replay (Equalized Cost)`);
+  console.log(`  Ariadne Paired Trace-Observability Replay (Equalized Cost)`);
   console.log(`  Model: ${model} | Reasoning: ${reasoningEffort} | Pairs: ${cli.pairs} (alternating) | Max steps: ${cli.maxSteps}`);
   console.log(`  Shared projector: ${treatP1.id} (original baseline proof untouched)`);
   console.log(`  Shared gates: PrevSpec = ${trial2.spec.specName} + DEFAULT_SHADOW_PROBES`);

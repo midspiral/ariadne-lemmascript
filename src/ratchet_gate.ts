@@ -1,5 +1,5 @@
 /**
- * Two-Gate Ratcheting Verifier for `metachord-lemmascript`
+ * Two-Gate Ratcheting Verifier for `ariadne-lemmascript`
  *
  * Selectively transplants Theseus's metalevel proof ratchet (`root.dfy` + `harness.dfy`
  * checking `NextSpec ==> PrevSpec`, `NextSpec ==> RootObligation`, and constructive
@@ -230,7 +230,7 @@ export function verifyProjectorCandidate(
     if (err) return { ok: false, stage, error: err, durationMs: Date.now() - start };
   }
 
-  const dir = mkdtempSync(join(tmpdir(), "metachord-ratchet-"));
+  const dir = mkdtempSync(join(tmpdir(), "ariadne-ratchet-"));
   try {
     const tsPath = join(dir, "candidate.ts");
     const genPath = join(dir, "candidate.dfy.gen");
@@ -336,7 +336,7 @@ function checkSpecOnCase(
   options: { timeoutMs?: number; verificationTimeLimitSec?: number } = {},
 ): { holds: boolean; timedOut: boolean; output: string; durationMs: number } {
   const start = Date.now();
-  const dir = mkdtempSync(join(tmpdir(), "metachord-case-"));
+  const dir = mkdtempSync(join(tmpdir(), "ariadne-case-"));
   try {
     copyFileSync(ROOT_DFY, join(dir, "root.dfy"));
     writeFileSync(join(dir, "next_spec.dfy"), wrapSpecModule("NextSpec", specDfy), "utf8");

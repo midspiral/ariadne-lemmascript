@@ -18,9 +18,9 @@ import { readFileSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MetaChordAgent } from "../src/agent_harness.ts";
+import { AriadneAgent } from "../src/agent_harness.ts";
 import { createScriptedLlmClient, type LlmRequest } from "../src/llm.ts";
-import { encodeLogForKernel, MetaChordHarness } from "../src/meta_harness.ts";
+import { encodeLogForKernel, AriadneHarness } from "../src/meta_harness.ts";
 import { loadVerifiedProjectorFn, type ProjectorCandidate } from "../src/ratchet_gate.ts";
 import { createReleasePlanFixture } from "../src/stage2_fixture.ts";
 import { GEN0_RECENCY_SUFFIX } from "../prototype/candidates.ts";
@@ -39,7 +39,7 @@ async function main() {
   };
 
   const fixture = createReleasePlanFixture();
-  const harness = new MetaChordHarness({ sessionId: "stage2-offline-dryrun" });
+  const harness = new AriadneHarness({ sessionId: "stage2-offline-dryrun" });
   try {
     assert.equal((await harness.boot(GEN0_RECENCY_SUFFIX)).ok, true);
     assert.equal((await harness.proposeRevision(trial2)).ok, true);
@@ -99,7 +99,7 @@ async function main() {
       return { text: "Done.", toolCalls: [] };
     });
 
-    const agent = new MetaChordAgent({ harness, workspace: fixture.workspace, llm, contextTokenBudget: 12_000 });
+    const agent = new AriadneAgent({ harness, workspace: fixture.workspace, llm, contextTokenBudget: 12_000 });
     await agent.runTurn(fixture.turn1Prompt, { maxSteps: 3, allowRevisionTool: false });
     await agent.runTurn(fixture.turn2Prompt, { maxSteps: 4, allowRevisionTool: false });
     const t2Step2 = agent.traces.filter((t) => t.turnNum === 2)[1]!;

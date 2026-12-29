@@ -54,7 +54,7 @@ import {
 import {
   DEFAULT_SHADOW_PROBES,
   encodeLogForKernel,
-  MetaChordHarness,
+  AriadneHarness,
   type RevisionOutcome,
   type SessionEvent,
   type StagedRevisionHandle,
@@ -213,7 +213,7 @@ async function runStage3Condition(options: {
   onLog?: (msg: string) => void;
 }): Promise<{
   readonly outcome: Stage3RunOutcome;
-  readonly harness: MetaChordHarness;
+  readonly harness: AriadneHarness;
   readonly fixture: ReturnType<typeof createReleasePlanFixture>;
 }> {
   const startedAt = Date.now();
@@ -222,7 +222,7 @@ async function runStage3Condition(options: {
   const meta = readImmutableMetalevel();
   const fixture = createReleasePlanFixture();
 
-  const harness = new MetaChordHarness({ sessionId: `stage3-${options.condition}-r${options.runIndex}` });
+  const harness = new AriadneHarness({ sessionId: `stage3-${options.condition}-r${options.runIndex}` });
   const b0 = await harness.boot(GEN0_RECENCY_SUFFIX);
   if (!b0.ok) throw new Error(`Gen 0 boot failed: ${b0.gate.error}`);
   const rT2 = await harness.proposeRevision(trial2);
@@ -691,7 +691,7 @@ async function runDryRun(budget: number): Promise<void> {
 
 function renderMarkdown(report: Record<string, any>): string {
   const lines = [
-    `# MetaChord Stage 3: Escaping Pair 4's Self-Made Blindness (${report.timestamp})`,
+    `# Ariadne Stage 3: Escaping Pair 4's Self-Made Blindness (${report.timestamp})`,
     ``,
     `- **Model:** \`${report.model}\` (reasoning effort: \`${report.reasoningEffort}\`)`,
     `- **Inherited chain (NO rollback):** \`Gen 0 (P0:root)\` → \`Trial 2 (P1)\` → **\`Pair 4 (projector-p2-preserve-users, P2:all-users-if-affordable)\`**`,
@@ -753,7 +753,7 @@ async function main() {
   let runs3b = 3;
   let maxSteps3a = 6;
   let maxSteps3b = 10;
-  let budget = Number(process.env.METACHORD_BUDGET ?? 12_000);
+  let budget = Number(process.env.ARIADNE_BUDGET ?? 12_000);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--dry-run") dryRun = true;
@@ -771,7 +771,7 @@ async function main() {
   const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_MODEL;
   const baseUrl = (process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/$/, "");
-  const reasoningEffort = (process.env.METACHORD_REASONING_EFFORT ?? "high").trim();
+  const reasoningEffort = (process.env.ARIADNE_REASONING_EFFORT ?? "high").trim();
   if (!apiKey || !model) {
     throw new Error("Missing OPENAI_API_KEY or OPENAI_MODEL");
   }
@@ -782,7 +782,7 @@ async function main() {
   const log = (msg: string) => console.log(msg);
 
   console.log(`\n======================================================================`);
-  console.log(`  MetaChord Stage 3: Can Pair 4 Escape Its Own Self-Made Blindness?`);
+  console.log(`  Ariadne Stage 3: Can Pair 4 Escape Its Own Self-Made Blindness?`);
   console.log(`  Model: ${model} | Reasoning: ${reasoningEffort} | Budget: ${budget}`);
   console.log(`  Condition 3A (direct overflowing, no compaction): ${runs3a} run(s) x ${maxSteps3a} steps`);
   console.log(`  Condition 3B (post-compaction, SAME Pair 4 & P2): ${runs3b} run(s) x ${maxSteps3b} steps`);

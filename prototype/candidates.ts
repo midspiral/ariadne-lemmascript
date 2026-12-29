@@ -1,5 +1,5 @@
 /**
- * Feasibility Prototype Candidates for `metachord-lemmascript`
+ * Feasibility Prototype Candidates for `ariadne-lemmascript`
  *
  * Exercises the full ratcheting progression over `context-projector`:
  *   - `GEN0_RECENCY_SUFFIX` (`P0:root`): valid under RootObligation, but head-of-line blocks on bulky tools.

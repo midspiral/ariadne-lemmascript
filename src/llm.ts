@@ -1,5 +1,5 @@
 /**
- * LLM Adapter Seam for `metachord-lemmascript`
+ * LLM Adapter Seam for `ariadne-lemmascript`
  *
  * Maps the exact projected `SessionEvent[]` emitted by `context-projector` directly to
  * OpenAI `/v1/responses` `input` items (1-to-1 with `user`, `assistant`, `function_call`,

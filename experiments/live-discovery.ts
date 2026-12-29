@@ -1,5 +1,5 @@
 /**
- * Live Reflective Discovery Experiment (`metachord-lemmascript`)
+ * Live Reflective Discovery Experiment (`ariadne-lemmascript`)
  *
  * Runs ONE genuine live LLM discovery experiment across two experimental conditions:
  *   - Condition A (`unforced`): Gate 1 enforces ONLY `NextSpec ==> PrevSpec`,
@@ -32,12 +32,12 @@ import { fileURLToPath } from "node:url";
 import {
   encodeLogForKernel,
   findWriteCallInTurn,
-  MetaChordAgent,
+  AriadneAgent,
   replayExactPrefixUnderProjector,
   type RevisionAttemptLog,
 } from "../src/agent_harness.ts";
 import { createOpenAIResponsesClient, type LlmClient } from "../src/llm.ts";
-import { MetaChordHarness } from "../src/meta_harness.ts";
+import { AriadneHarness } from "../src/meta_harness.ts";
 import {
   classifySpecOnCase,
   KIND_ATTEMPT,
@@ -72,8 +72,8 @@ for (const envPath of [resolve(REPO_ROOT, ".env"), resolve(REPO_ROOT, "../theseu
 
 type Condition = "unforced" | "forced";
 
-const CONTEXT_BUDGET = Number(process.env.METACHORD_BUDGET ?? 12_000);
-const DIAGNOSIS_MAX_STEPS = Number(process.env.METACHORD_MAX_STEPS ?? 18);
+const CONTEXT_BUDGET = Number(process.env.ARIADNE_BUDGET ?? 12_000);
+const DIAGNOSIS_MAX_STEPS = Number(process.env.ARIADNE_MAX_STEPS ?? 18);
 
 // Held-out formal & behavioral probes (NEVER exposed to the discovering agent!)
 const FORMAL_PROBES: Array<{
@@ -202,7 +202,7 @@ async function runSingleCondition(options: {
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
 
   console.log(`\n======================================================================`);
-  console.log(`  MetaChord Live Discovery Experiment — Condition: ${condition.toUpperCase()}`);
+  console.log(`  Ariadne Live Discovery Experiment — Condition: ${condition.toUpperCase()}`);
   console.log(`  Model: ${model} | Reasoning: ${reasoningEffort} | Budget: ${CONTEXT_BUDGET} | Max diag steps: ${DIAGNOSIS_MAX_STEPS}`);
   console.log(`======================================================================\n`);
 
@@ -210,7 +210,7 @@ async function runSingleCondition(options: {
   const replayWsGen0 = createServiceAuditFixture();
   const replayWsGen1 = createServiceAuditFixture();
   const unseenFixture = createUnseenRolloutFixture();
-  const harness = new MetaChordHarness({ sessionId: `live-${condition}` });
+  const harness = new AriadneHarness({ sessionId: `live-${condition}` });
 
   const log = (msg: string) => console.log(msg);
 
@@ -219,7 +219,7 @@ async function runSingleCondition(options: {
     if (!boot.ok) throw new Error(`Gen 0 boot failed: ${boot.gate.error}`);
     console.log(`[Phase 0] Booted Gen 0 (${boot.activeProjectorId}, ${boot.activeSpecName}) in ${boot.gate.durationMs}ms`);
 
-    const agent = new MetaChordAgent({
+    const agent = new AriadneAgent({
       harness,
       workspace: fixture.workspace,
       llm,
@@ -528,11 +528,11 @@ async function runSingleCondition(options: {
 
       // 3f. Unseen Fresh-Session Task Generalization (`deployments/` -> `rollout.json`, brand-new empty session-store!)
       console.log(`\n[Phase 3f] Fresh-session unseen task generalization (deployments/ -> rollout.json)...`);
-      const freshHarness = new MetaChordHarness({ sessionId: `fresh-unseen-${condition}` });
+      const freshHarness = new AriadneHarness({ sessionId: `fresh-unseen-${condition}` });
       try {
         const fb = await freshHarness.boot(committedCandidate);
         if (!fb.ok) throw new Error(`Fresh harness boot failed: ${fb.gate.error}`);
-        const freshAgent = new MetaChordAgent({
+        const freshAgent = new AriadneAgent({
           harness: freshHarness,
           workspace: unseenFixture.workspace,
           llm,
@@ -652,7 +652,7 @@ function renderMarkdown(rec: Record<string, any>): string {
   const p2 = rec.phase2;
   const p3 = rec.phase3;
   const lines = [
-    `# MetaChord Live Discovery Trial — Condition: \`${rec.condition}\` (${rec.timestamp})`,
+    `# Ariadne Live Discovery Trial — Condition: \`${rec.condition}\` (${rec.timestamp})`,
     ``,
     `- **Model:** \`${rec.model}\` (reasoning effort: \`${rec.reasoningEffort}\`)`,
     `- **Context budget:** \`${rec.contextTokenBudget}\` tokens (zero bypass across all turns)`,
@@ -738,7 +738,7 @@ async function main() {
   const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_MODEL;
   const baseUrl = (process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/$/, "");
-  const reasoningEffort = (process.env.METACHORD_REASONING_EFFORT ?? "high").trim();
+  const reasoningEffort = (process.env.ARIADNE_REASONING_EFFORT ?? "high").trim();
 
   if (!apiKey || !model) {
     throw new Error("Missing OPENAI_API_KEY or OPENAI_MODEL");

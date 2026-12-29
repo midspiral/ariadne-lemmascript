@@ -1,6 +1,8 @@
-# MetaChord Tutorial
+# Ariadne Tutorial
 
-MetaChord is an experiment in **reflective AI agents**: agents that can inspect the infrastructure they are running on, rewrite it when it fails them, and strengthen the formal rules governing their future changes — all without restarting or losing their live session.
+Ariadne is an experiment in **verified self-modification**: an agent inspects the memory infrastructure it is running on, rewrites it when it fails, and strengthens the formal rules governing its future changes — all without restarting or losing its live session.
+
+In Greek mythology, Ariadne gives Theseus the thread that lets him find his way out of the labyrinth. As companion experiments, [Theseus](https://github.com/midspiral/theseus-lemmascript) asks *what a self-modifying system can become*, while **Ariadne** asks *whether it can preserve its ability to find its way there*.
 
 This guide explains the core idea in plain terms, walks you through running the offline demos and two short hands-on exercises, and summarizes what we learned from live models. For architectural details and full data tables, see [`DESIGN.md`](DESIGN.md) and [`experiments/RESULTS.md`](experiments/RESULTS.md).
 
@@ -8,7 +10,7 @@ This guide explains the core idea in plain terms, walks you through running the 
 
 ## 1. The Idea
 
-Every coding agent relies on a piece of infrastructure that chooses which past messages fit into the model's context window. In MetaChord, that function is called **`selectContext`**. It receives only message kinds, token costs, tool call IDs, and a budget — never the message text itself.
+Every coding agent relies on a piece of infrastructure that chooses which past messages fit into the model's context window. In Ariadne, that function is called **`selectContext`**. It receives only message kinds, token costs, tool call IDs, and a budget — never the message text itself.
 
 The starting version is simple and common: keep the newest messages that fit inside the token budget, stopping as soon as an older message doesn't fit. It obeys all the basic safety rules (**P0**): valid indices, chronological order, within budget, no leaked failed attempts or pre-compaction history, and never splitting a tool call from its matching result.
 
@@ -18,7 +20,7 @@ Yet in normal use, it fails:
 3. The large log output overflows the budget, so `selectContext` drops Turn 1.
 4. The agent forgets the rules and produces the wrong file.
 
-MetaChord asks: **can the agent diagnose its own forgetting, rewrite `selectContext` with a stronger formal guarantee, and recover the forgotten instructions inside the same live session?**
+Ariadne asks: **can the agent diagnose its own forgetting, rewrite `selectContext` with a stronger formal guarantee, and recover the forgotten instructions inside the same live session?**
 
 There is a complication. When the agent asks to inspect its own selector, the result of that inspection goes into the conversation log. **The very selector the agent is trying to repair decides whether the agent gets to see the answer.**
 
@@ -26,7 +28,7 @@ Can an agent make a verified improvement to itself and, in doing so, compromise 
 
 ---
 
-## 2. How MetaChord Works
+## 2. How Ariadne Works
 
 Four simple ideas hold the system together:
 
@@ -214,7 +216,7 @@ JS
 
 Both implementations satisfy the prototype's `P2` and show *a* diagnostic trace every time — yet disagree every time on whether the agent sees **fresh** or **stale** evidence about itself. *(This measures counterfactual visibility on fixed histories; installing either in the live experiment would require a proof against that run's active specification.)*
 
-[Theseus](https://github.com/midspiral/theseus-lemmascript) distinguished present behavior from admissible futures. MetaChord asks which of those futures the system can reach through its own efforts: a repair can be legal yet hard to prove, and even when the proof is within reach, the active selector decides what evidence the agent gets to see. **Can we specify and verify that a self-modifying system preserves its own capacity for future self-modification?**
+[Theseus](https://github.com/midspiral/theseus-lemmascript) distinguished present behavior from admissible futures. Ariadne asks which of those futures the system can reach through its own efforts: a repair can be legal yet hard to prove, and even when the proof is within reach, the active selector decides how much of its own thread the agent gets to see. **Can we specify and verify that a self-modifying system preserves its own capacity for future self-modification?**
 
 Try a smaller version of that question. Look at [`encodeLogForKernel`](src/meta_harness.ts): call IDs link each tool call to its result, but the selector receives no batch boundaries. Suppose the log ends with a batch of inspection calls and their results. Can you guarantee that the agent sees the whole batch whenever it fits alongside the user messages? Would you need to know exactly where the batch starts?
 

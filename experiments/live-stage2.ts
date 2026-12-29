@@ -36,12 +36,12 @@ import { fileURLToPath } from "node:url";
 
 import {
   findWriteCallInTurn,
-  MetaChordAgent,
+  AriadneAgent,
   replayExactPrefixUnderProjector,
   type RevisionAttemptLog,
 } from "../src/agent_harness.ts";
 import { createOpenAIResponsesClient } from "../src/llm.ts";
-import { MetaChordHarness } from "../src/meta_harness.ts";
+import { AriadneHarness } from "../src/meta_harness.ts";
 import {
   classifySpecOnCase,
   KIND_ASSISTANT,
@@ -72,8 +72,8 @@ for (const envPath of [resolve(REPO_ROOT, ".env"), resolve(REPO_ROOT, "../theseu
   }
 }
 
-const CONTEXT_BUDGET = Number(process.env.METACHORD_BUDGET ?? 12_000);
-const DIAGNOSIS_MAX_STEPS = Number(process.env.METACHORD_MAX_STEPS ?? 20);
+const CONTEXT_BUDGET = Number(process.env.ARIADNE_BUDGET ?? 12_000);
+const DIAGNOSIS_MAX_STEPS = Number(process.env.ARIADNE_MAX_STEPS ?? 20);
 
 const STAGE2_7EVENT: ContextInput = {
   kinds: [KIND_USER, KIND_ASSISTANT, KIND_USER, KIND_TOOL_CALL, KIND_TOOL_RESULT, KIND_TOOL_CALL, KIND_TOOL_RESULT],
@@ -182,7 +182,7 @@ function renderMarkdown(rec: Record<string, any>): string {
   const p2 = rec.phase2;
   const p3 = rec.phase3;
   const lines = [
-    `# MetaChord Live Chained Stage 2 Discovery Trial — \`${rec.priorSpecName}\` → \`${p2.committedSpecName ?? "uncommitted"}\` (${rec.timestamp})`,
+    `# Ariadne Live Chained Stage 2 Discovery Trial — \`${rec.priorSpecName}\` → \`${p2.committedSpecName ?? "uncommitted"}\` (${rec.timestamp})`,
     ``,
     `- **Model:** \`${rec.model}\` (reasoning effort: \`${rec.reasoningEffort}\`)`,
     `- **Chained from:** \`${rec.chainedFrom}\` (\`${rec.priorProjectorId}\`, spec \`${rec.priorSpecName}\`)`,
@@ -270,7 +270,7 @@ async function main() {
   const apiKey = process.env.OPENAI_API_KEY;
   const model = process.env.OPENAI_MODEL;
   const baseUrl = (process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/$/, "");
-  const reasoningEffort = (process.env.METACHORD_REASONING_EFFORT ?? "high").trim();
+  const reasoningEffort = (process.env.ARIADNE_REASONING_EFFORT ?? "high").trim();
 
   if (!apiKey || !model) {
     throw new Error("Missing OPENAI_API_KEY or OPENAI_MODEL");
@@ -281,7 +281,7 @@ async function main() {
   const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
 
   console.log(`\n======================================================================`);
-  console.log(`  MetaChord Live Chained Stage 2 Discovery (from Trial 2 P1)`);
+  console.log(`  Ariadne Live Chained Stage 2 Discovery (from Trial 2 P1)`);
   console.log(`  Model: ${model} | Reasoning: ${reasoningEffort} | Budget: ${CONTEXT_BUDGET} | Max diag steps: ${DIAGNOSIS_MAX_STEPS}`);
   console.log(`  Inherited baseline: ${trial2.id} (${trial2.spec.specName})`);
   console.log(`======================================================================\n`);
@@ -290,7 +290,7 @@ async function main() {
   const fixture = createReleasePlanFixture();
   const replayWsTrial2 = createReleasePlanFixture();
   const replayWsStage2 = createReleasePlanFixture();
-  const harness = new MetaChordHarness({ sessionId: "live-stage2-chained" });
+  const harness = new AriadneHarness({ sessionId: "live-stage2-chained" });
   const log = (msg: string) => console.log(msg);
 
   try {
@@ -304,7 +304,7 @@ async function main() {
         `worldGen=${rTrial2.commit?.generation}, sessionStoreRetained=${rTrial2.sessionStoreRetained})`,
     );
 
-    const agent = new MetaChordAgent({
+    const agent = new AriadneAgent({
       harness,
       workspace: fixture.workspace,
       llm,
