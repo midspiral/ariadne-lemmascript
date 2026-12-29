@@ -5,6 +5,7 @@ An experimental reflective agent harness combining [`chord-lemmascript`](https:/
 MetaChord studies whether a live coding agent can diagnose inadequacies in its own `context-projector` infrastructure, formulate strictly stronger formal correctness obligations (`P0 -> P1 -> P2 -> P3`), and hot-swap both implementation and specification while keeping its live `session-store` tied across generations. Across chained Stage 1–3 live experiments and executable Dafny audits (`Theorems 1–7`), the project separates three dimensions of reflective evolution: **(1) what the specification permits**, **(2) what the agent can verify and install**, and **(3) what information the installed implementation makes available for its next revision**.
 
 - [Design (`DESIGN.md`)](DESIGN.md)
+- [Tutorial & Code Walkthrough (`TUTORIAL.md`)](TUTORIAL.md)
 - [Consolidated Experimental Results & Formal Findings (`experiments/RESULTS.md`)](experiments/RESULTS.md)
 
 ## Quick Start (Offline Verification Suites, Zero API Key)
@@ -32,6 +33,7 @@ Verbatim JSON + Markdown trial records (transcripts, projections, discovered spe
 
 ```
 DESIGN.md                                  Architecture, design-space analysis, experiment design, success rubric
+TUTORIAL.md                                Code walkthrough, offline execution traces, Theorems 1–7 guide & authoring tips
 specs/root.dfy                             Immutable RootObligation (P0) for `context-projector`
 specs/harness.dfy                          Immutable host ratchet harness (NextSpec ==> PrevSpec ==> RootObligation + realizability)
 src/ratchet_gate.ts                        Gate 1 (static audit + lsc gen-check + Dafny) & Gate 2 (env:{} Worker shadowGate)
