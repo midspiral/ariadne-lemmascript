@@ -17,6 +17,7 @@
     "experiment:live": "node experiments/live-discovery.ts",
     "experiment:stage2": "node experiments/live-stage2.ts",
     "experiment:stage2-paired": "node experiments/live-stage2-paired-replay.ts",
-    "experiment:stage2-trace": "node experiments/live-stage2-trace-replay.ts"
+    "experiment:stage2-trace": "node experiments/live-stage2-trace-replay.ts",
+    "experiment:stage3-escape": "node experiments/live-stage3-pair4-escape.ts"
   }
 }

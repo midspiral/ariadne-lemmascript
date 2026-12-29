@@ -189,7 +189,7 @@ function wrapSpecModule(name: "PrevSpec" | "NextSpec", body: string): string {
  */
 export function verifyProjectorCandidate(
   input: { prevSpecDfy: string; nextSpecDfy: string; sourceTs: string; proofDfy: string },
-  options: { timeoutMs?: number; verificationTimeLimitSec?: number } = {},
+  options: { timeoutMs?: number; verificationTimeLimitSec?: number; randomSeed?: number } = {},
 ): GateOutcome {
   const start = Date.now();
   const timeoutMs = options.timeoutMs ?? 60_000;
@@ -293,6 +293,9 @@ export function verifyProjectorCandidate(
     writeFileSync(join(dir, "prev_spec.dfy"), prevSpecFile, "utf8");
 
     const args = ["verify", "--verify-included-files", "--verification-time-limit", String(vLimit)];
+    if (options.randomSeed !== undefined) {
+      args.push("--boogie", `/randomSeed:${options.randomSeed}`);
+    }
     if (process.env.DAFNY_SOLVER_PATH) args.push("--solver-path", process.env.DAFNY_SOLVER_PATH);
     args.push(harnessPath);
 

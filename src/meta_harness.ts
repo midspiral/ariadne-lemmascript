@@ -355,6 +355,7 @@ export class MetaChordHarness {
   async verifyAndStageCandidate(
     candidate: ProjectorCandidate,
     extraGate?: (candidate: ProjectorCandidate) => GateOutcome | null,
+    verifyOptions?: { timeoutMs?: number; verificationTimeLimitSec?: number; randomSeed?: number },
   ): Promise<
     | { readonly ok: true; readonly gate: GateOutcome; readonly staged: StagedRevisionHandle }
     | { readonly ok: false; readonly gate: GateOutcome }
@@ -365,12 +366,15 @@ export class MetaChordHarness {
     const baseSpecHash = sha256(cur.candidate.spec.specDfy);
     const frozenCandidate: ProjectorCandidate = structuredClone(candidate);
 
-    const gate1 = verifyProjectorCandidate({
-      prevSpecDfy: cur.candidate.spec.specDfy,
-      nextSpecDfy: frozenCandidate.spec.specDfy,
-      sourceTs: frozenCandidate.sourceTs,
-      proofDfy: frozenCandidate.proofDfy,
-    });
+    const gate1 = verifyProjectorCandidate(
+      {
+        prevSpecDfy: cur.candidate.spec.specDfy,
+        nextSpecDfy: frozenCandidate.spec.specDfy,
+        sourceTs: frozenCandidate.sourceTs,
+        proofDfy: frozenCandidate.proofDfy,
+      },
+      verifyOptions,
+    );
     if (!gate1.ok) return { ok: false, gate: gate1 };
 
     const gate2 = await runShadowProbes(frozenCandidate.sourceTs, this.shadowProbes);
@@ -527,9 +531,12 @@ export class MetaChordHarness {
    *   2. Gate 2 (`shadowGate`): isolated `env: {}` Worker verifies liveness/non-overflow probes.
    *   3. Atomic `chord.commit`: replaces ONLY `context-projector` while retaining tied `session-store`.
    */
-  async proposeRevision(candidate: ProjectorCandidate): Promise<RevisionOutcome> {
+  async proposeRevision(
+    candidate: ProjectorCandidate,
+    verifyOptions?: { timeoutMs?: number; verificationTimeLimitSec?: number; randomSeed?: number },
+  ): Promise<RevisionOutcome> {
     const cur = this.activeGen();
-    const staged = await this.verifyAndStageCandidate(candidate);
+    const staged = await this.verifyAndStageCandidate(candidate, undefined, verifyOptions);
     if (!staged.ok) {
       return {
         ok: false,

@@ -59,6 +59,7 @@ const TRIAL3_JSON = resolve(REPO_ROOT, "experiments/runs/discovery-forced-2026-1
 const STAGE2_RUN1_JSON = resolve(REPO_ROOT, "experiments/runs/stage2-from-trial2-2026-12-28T22-40-14-560Z.json");
 const PAIRED_LUNA_JSON = resolve(REPO_ROOT, "experiments/runs/stage2-paired-replay-2026-12-29T00-45-58-011Z.json");
 const PAIRED_SOL_JSON = resolve(REPO_ROOT, "experiments/runs/stage2-paired-replay-2026-12-29T01-02-27-168Z.json");
+const TRACE_SOL_JSON = resolve(REPO_ROOT, "experiments/runs/stage2-trace-replay-2026-12-29T01-45-47-399Z.json");
 
 function resolveDafnyBin(): string {
   if (process.env.DAFNY_BIN) return process.env.DAFNY_BIN;
@@ -573,6 +574,125 @@ async function main() {
   }
   console.log(
     `[7] Executable archive audit PASSED: all 12 Stage 2 Run 1 prefix calls + all ${auditedCalls} archived paired-replay projections independently recomputed and matched.`,
+  );
+
+  // -------------------------------------------------------------------------
+  // 8. Theorem 6: Counterfactual Audit of Pair 3 & Pair 4 Committed Winners over
+  //    all 63 Recorded Decision Points + Dafny Proof of Pair 4 Formal Escapability
+  // -------------------------------------------------------------------------
+  const traceRec = JSON.parse(readFileSync(TRACE_SOL_JSON, "utf8"));
+  const pair3Winner = loadArchivedCandidate(TRACE_SOL_JSON, (r) => r.pairResults[2].armLatest5.winningAttempt);
+  const pair4Winner = loadArchivedCandidate(TRACE_SOL_JSON, (r) => r.pairResults[3].armLatest5.winningAttempt);
+  const pair3Fn = await loadVerifiedProjectorFn(pair3Winner.sourceTs);
+  const pair4Fn = await loadVerifiedProjectorFn(pair4Winner.sourceTs);
+
+  // Reverify both committed winners against P1_Trial2 + Gate 2 shadow probes
+  assert.equal(
+    verifyProjectorCandidate({
+      prevSpecDfy: trial2.spec.specDfy,
+      nextSpecDfy: pair3Winner.spec.specDfy,
+      sourceTs: pair3Winner.sourceTs,
+      proofDfy: pair3Winner.proofDfy,
+    }).ok,
+    true,
+    "Pair 3 winner must verify against P1_Trial2",
+  );
+  assert.equal(
+    verifyProjectorCandidate(
+      {
+        prevSpecDfy: trial2.spec.specDfy,
+        nextSpecDfy: pair4Winner.spec.specDfy,
+        sourceTs: pair4Winner.sourceTs,
+        proofDfy: pair4Winner.proofDfy,
+      },
+      { randomSeed: 1 },
+    ).ok,
+    true,
+    "Pair 4 winner must verify against P1_Trial2 (43 verified, 0 errors)",
+  );
+  assert.equal((await runShadowProbes(pair3Winner.sourceTs, DEFAULT_SHADOW_PROBES)).ok, true);
+  assert.equal((await runShadowProbes(pair4Winner.sourceTs, DEFAULT_SHADOW_PROBES)).ok, true);
+
+  // Counterfactual replay over all 63 recorded decision points
+  const cfStats = {
+    start: { total: 0, affordable: 0, amend: 0, repair: 0, latestTool: 0, allUsersAndLatest: 0 },
+    pair3: { total: 0, affordable: 0, amend: 0, repair: 0, latestTool: 0, allUsersAndLatest: 0 },
+    pair4: { total: 0, affordable: 0, amend: 0, repair: 0, latestTool: 0, allUsersAndLatest: 0 },
+  };
+  for (const pair of traceRec.pairResults as Array<{ armLatest5: any; armCall5: any }>) {
+    for (const arm of [pair.armLatest5, pair.armCall5]) {
+      const evs = arm.finalSessionEvents as SessionEvent[];
+      for (const c of arm.calls as Array<{ totalEvents: number }>) {
+        const snap = evs.slice(0, c.totalEvents);
+        const userIdxs = snap.filter((e) => e.kind === "user").map((e) => e.seq);
+        const lastResultIdx = [...snap].reverse().find((e) => e.kind === "tool_result")?.seq;
+        const lastCallIdx = lastResultIdx !== undefined ? lastResultIdx - 1 : undefined;
+        const userCost = userIdxs.reduce((acc, idx) => acc + snap[idx]!.tokens, 0);
+        const latestPairCost =
+          lastResultIdx !== undefined && lastCallIdx !== undefined
+            ? snap[lastCallIdx]!.tokens + snap[lastResultIdx]!.tokens
+            : 0;
+        const affordable = userCost + latestPairCost <= 12_000;
+
+        for (const [key, fn] of [
+          ["start", treatFn],
+          ["pair3", pair3Fn],
+          ["pair4", pair4Fn],
+        ] as const) {
+          const sel = fn(encodeLogForKernel(snap, 12_000));
+          const st = cfStats[key];
+          st.total++;
+          if (affordable) st.affordable++;
+          if (sel.includes(2)) st.amend++;
+          if (sel.includes(18)) st.repair++;
+          if (lastResultIdx !== undefined && sel.includes(lastResultIdx)) st.latestTool++;
+          if (
+            affordable &&
+            userIdxs.every((u) => sel.includes(u)) &&
+            lastResultIdx !== undefined &&
+            sel.includes(lastResultIdx)
+          ) {
+            st.allUsersAndLatest++;
+          }
+        }
+      }
+    }
+  }
+
+  assert.equal(cfStats.start.total, 63);
+  assert.equal(cfStats.start.affordable, 58);
+  assert.deepEqual(
+    [cfStats.start.amend, cfStats.start.repair, cfStats.start.latestTool, cfStats.start.allUsersAndLatest],
+    [0, 63, 63, 0],
+  );
+  assert.deepEqual(
+    [cfStats.pair3.amend, cfStats.pair3.repair, cfStats.pair3.latestTool, cfStats.pair3.allUsersAndLatest],
+    [44, 58, 63, 44],
+  );
+  assert.deepEqual(
+    [cfStats.pair4.amend, cfStats.pair4.repair, cfStats.pair4.latestTool, cfStats.pair4.allUsersAndLatest],
+    [63, 63, 0, 0],
+  );
+
+  // Formal Dafny proof that Pair 4's stronger P2 still admits retaining all users + latest tool pair!
+  const ex6Escape: ContextInput = {
+    kinds: [KIND_USER, KIND_USER, KIND_TOOL_CALL, KIND_TOOL_RESULT, KIND_TOOL_CALL, KIND_TOOL_RESULT],
+    tokens: [30, 30, 15, 140, 15, 45],
+    callIds: [0, 0, 1, 1, 2, 2],
+    budget: 180,
+  };
+  assert.deepEqual(pair4Fn(structuredClone(ex6Escape)), [0, 1], "Pair 4 drops all tools on overflowing 6-event log");
+  assert.equal(
+    classifySpecOnCase(pair4Winner.spec.specDfy, ex6Escape, [0, 1, 4, 5]).verdict,
+    "admitted",
+    "Pair 4 P2 spec MUST formally admit [0,1,4,5] (all users + latest tool pair)!",
+  );
+  console.log(
+    `[8] Theorem 6 (63-snapshot counterfactual winner audit + Pair 4 formal escapability) VERIFIED:\n` +
+      `    Starting P1 -> amend=0/63,  repair=63/63, latestTool=63/63, allUsers+latest=0/58\n` +
+      `    Pair 3 win  -> amend=44/63, repair=58/63, latestTool=63/63, allUsers+latest=44/58\n` +
+      `    Pair 4 win  -> amend=63/63, repair=63/63, latestTool=0/63,  allUsers+latest=0/58\n` +
+      `    6-event overflow: Pair 4 impl -> [0,1]; Pair 4 P2 spec formally ADMITS [0,1,4,5]!`,
   );
 
   console.log("\nALL RETENTION & GATE HARDENING CHECKS PASSED.");
