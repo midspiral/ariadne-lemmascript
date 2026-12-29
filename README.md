@@ -47,6 +47,7 @@ TUTORIAL.md                                Code walkthrough, offline execution t
 specs/root.dfy                             Immutable RootObligation (P0) for `context-projector`
 specs/harness.dfy                          Immutable host ratchet harness (NextSpec ==> PrevSpec ==> RootObligation + realizability)
 src/ratchet_gate.ts                        Gate 1 (static audit + lsc gen-check + Dafny) & Gate 2 (env:{} Worker shadowGate)
+src/dafny_audit.ts                         Candidate text checks and Dafny audit against an empty report for each submission
 src/shadow_worker.mjs                      Isolated Node 24 Worker runner for Gate 2
 src/meta_harness.ts                        Single-control-plane Chord harness with tied `session-store` & host-only `rollback()`
 src/workspace.ts                           Confined workspace FS + Stage 1 service-audit & unseen rollout task fixtures
