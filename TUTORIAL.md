@@ -13,12 +13,16 @@ Every coding agent relies on a piece of infrastructure that chooses which past m
 The starting version is simple and common: keep the newest messages that fit inside the token budget, stopping as soon as an older message doesn't fit. It obeys all the basic safety rules (**P0**): valid indices, chronological order, within budget, no leaked failed attempts or pre-compaction history, and never splitting a tool call from its matching result.
 
 Yet in normal use, it fails:
-1. The user gives formatting rules in Turn 1.
-2. In Turn 2, the agent reads a large log file.
-3. The big tool output overflows the budget, so `selectContext` drops Turn 1.
+1. In Turn 1, the user gives formatting rules and asks the agent to read a large log file.
+2. In Turn 2, the agent reads the service configuration files.
+3. The large log output overflows the budget, so `selectContext` drops Turn 1.
 4. The agent forgets the rules and produces the wrong file.
 
 MetaChord asks: **can the agent diagnose its own forgetting, rewrite `selectContext` with a stronger formal guarantee, and recover the forgotten instructions inside the same live session?**
+
+There is a complication. When the agent asks to inspect its own selector, the result of that inspection goes into the conversation log. **The very selector the agent is trying to repair decides whether the agent gets to see the answer.**
+
+Can an agent make a verified improvement to itself and, in doing so, compromise its ability to improve itself again?
 
 ---
 
@@ -27,24 +31,29 @@ MetaChord asks: **can the agent diagnose its own forgetting, rewrite `selectCont
 Four simple ideas hold the system together:
 
 ```
-  Conversation Log (persists across upgrades)
-         │
-         ▼
-  selectContext(log, budget)  ◄── agent can inspect & rewrite this
-         │
-         ▼
-    Model Call  ──►  propose_projector_revision(code, rule, proof)
-                              │
-                  ┌───────────┴───────────┐
-                  ▼                       ▼
-        1. Proof Check (Dafny)    2. Sanity Check (Worker)
-        - New rule >= old rule    - Runs in an isolated worker
-        - Code obeys new rule     - Checks normal inputs work
-                  │                       │
-                  └───────────┬───────────┘
-                              ▼
-             Swap in new selector at turn boundary
-             (conversation log stays intact)
+  ┌─────────────── inspection results & gate diagnostics ───────────────────┐
+  │                                                                         │
+  ▼                                                                         │
+Conversation Log (persists across upgrades)                                 │
+  │                                                                         │
+  ▼                                                                         │
+selectContext(log, budget) ◄────────────── 3. Swap at turn boundary ─────┐  │
+  │                                              (log stays intact)      │  │
+  ▼                                                                      │  │
+Model Call ──► inspect tools ────────────────────────────────────────────┼──┘
+  │                                                                      │  ▲
+  └──► propose_projector_revision(code, rule, proof)                     │  │
+          │                                                              │  │
+          ▼                                                              │  │
+    1. Proof Check (Dafny) ──────────[fail]──────────────────────────────┼──┤
+       - New rule >= old rule                                            │  │
+       - Code obeys new rule                                             │  │
+          │ [pass]                                                       │  │
+          ▼                                                              │  │
+    2. Sanity Check (Worker) ────────[fail]──────────────────────────────┼──┘
+       - Isolated worker on normal inputs                                │
+          │ [pass]                                                       │
+          └──────────────────────────────────────────────────────────────┘
 ```
 
 1. **The conversation log survives upgrades.**
@@ -150,18 +159,18 @@ When we ran real models through multi-stage self-repair tasks (where an agent ha
 ### 1. Admissible futures (what the rules allow)
 A verified improvement can silently cut off future repairs.
 - In Stage 1, the model discovered a clean rule: *always keep the first user message if it fits*. It fixed Turn 1 and passed every check.
-- We later proved in Dafny (`Theorem 1`) that this rule has a permanent side effect: whenever a log has one user message and one large tool result that can't both fit together, **the only legal output is `[user]`**. Every future strengthening inherits that restriction, so no forward rewrite can ever view that large tool output without a host rollback.
+- We later proved in Dafny (`Theorem 1`) that this rule has a permanent side effect on any three-event log `[user, tool_call, tool_result]` where the user message and the tool pair each fit separately within budget, but cannot fit together: **the only legal output is `[user]`**. Every future strengthening inherits that restriction, so no forward rewrite can ever inspect that tool pair without a host rollback.
 
 ### 2. Installable revisions (what the agent can prove and install)
 Designing a fix is different from proving it.
 - In Stage 2, one model wrote a fix that kept the missing user amendment and passed sanity checks, yet timed out in Dafny even at 120 seconds — purely because of how the inherited proof structure stressed the solver (a single fuel annotation let it verify with zero code changes).
-- In Stage 3, a model escaped a broken selector by designing a sound new selector and stronger rule, failed Dafny verification on six missing proof steps, and then crossed the context budget on its next inspection call and lost tool visibility again (`0/5` autonomous Stage 3 recoveries). Completing only those proof steps offline — leaving the model's code and rule byte-for-byte unchanged — verified cleanly in ~3 seconds.
+- In Stage 3, a model proposed a sound new selector and stronger rule to escape a broken selector, but never installed it autonomously: Dafny reported six verification errors, and on the next step the model called `inspect_context_trace`, pushing the log over budget and losing tool visibility again (`0/5` autonomous Stage 3 recoveries). Completing the proof offline — leaving the model's code and rule byte-for-byte unchanged — verified cleanly in ~3 seconds.
 
 ### 3. Evidence available for self-repair (what the active code lets the agent see)
 Even when the formal rules *permit* a better future, the agent's current implementation controls whether it can observe enough to reach it.
 - **Forgetting its own repair prompt:** In Stage 2, the agent's Stage 1 selector dropped the 143-token prompt telling it to repair itself — even with over 1,400 tokens unused. Across six paired replays with two models, two selectors obeying the **exact same proved rule** differed only on that prompt: without it, the agent replied `"Acknowledged."` and stopped (`6/6`); with it, the agent kept diagnosing (`6/6`).
 - **Strengthening the rules while blinding itself:** One Stage 2 run strengthened its rule to keep *all* user messages, but handled overflow by dropping *every* tool result. It passed both gates, locked out the old selector, and then trapped itself: whenever the session overflowed, every diagnostic tool call vanished immediately (`0/12` tool results visible), leaving the agent repeating the same inspection calls in a loop even though a valid escape existed under its own rules.
-- **`37/37` alongside `0/10`:** Replaying the completed Stage 3 fix over the archived logs restores tool feedback on **every** recorded Stage 3 follow-up (`37/37`) and resolves every affordable Stage 2 snapshot (`58/58`), yet still drops **every** diagnostic trace requested in the direct overflow runs (`0/10`) — because the agent called several tools in parallel with `inspect_context_trace` *first*, and the fix kept only the *last* tool pair even though the entire batch fit in budget. *(Note: the Stage 3 runs start from reconstructed Stage 2 histories, and the post-compaction summary also mentions the prior budget overrun, so those runs do not isolate compaction alone.)*
+- **`37/37` alongside `0/10`:** Replaying the completed Stage 3 proposal over the archived logs restores tool feedback on **every** recorded Stage 3 follow-up (`37/37`) and retains all user messages plus the latest affordable tool pair on every affordable Stage 2 snapshot (`58/58`, measuring counterfactual retention rather than live task recovery), yet still drops **every** diagnostic trace requested in the direct overflow runs (`0/10`) — because the agent called several tools in parallel with `inspect_context_trace` *first*, and the proposal kept only the *last* tool pair even though the entire batch fit in budget. *(Note: the Stage 3 runs start from reconstructed Stage 2 histories, and the post-compaction summary also mentions the prior budget overrun, so those runs do not isolate compaction alone.)*
 
 #### Hands-on 2: Fresh vs. stale diagnostic traces under the same `P2`
 
@@ -205,9 +214,9 @@ JS
 
 Both implementations satisfy the prototype's `P2` and show *a* diagnostic trace every time — yet disagree every time on whether the agent sees **fresh** or **stale** evidence about itself. *(This measures counterfactual visibility on fixed histories; installing either in the live experiment would require a proof against that run's active specification.)*
 
-**An open question to leave you with:** if you were writing the next specification to guarantee the agent sees its current parallel inspection batch, how would you even express it? Look at [`encodeLogForKernel`](src/meta_harness.ts): call IDs link each tool call to its result, but there is **no field marking the boundary between parallel tool batches**.
+**The takeaway:** Earlier work ([`theseus-lemmascript`](../theseus-lemmascript)) distinguished *present behavior* from *admissible futures*. MetaChord adds a third dimension — **what a system remains capable of becoming through its own efforts**, separating **admissible futures**, **installable revisions**, and **the evidence available for self-repair**. That points to an open research question: *can we specify and verify that a self-modifying system preserves its own capacity for future self-modification?*
 
-**The takeaway:** Earlier work ([`theseus-lemmascript`](../theseus-lemmascript)) distinguished *present behavior* from *admissible futures*. MetaChord sharpens that into three dimensions: **admissible futures**, **installable revisions**, and **the evidence available for self-repair**.
+Even in this small harness, trying to express that guarantee immediately runs into the interface. If you were writing the next specification to ensure the agent sees its current parallel inspection batch, how would you state it? Look at [`encodeLogForKernel`](src/meta_harness.ts): call IDs link each tool call to its result, **but there is no field marking the boundary between parallel tool batches.**
 
 ---
 
