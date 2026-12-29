@@ -20,12 +20,12 @@
  *       blinded agent can escape its own sensory deprivation or traps itself in a stateless loop.
  *
  *   - Condition 3B (Post-Compaction Escape under SAME Pair 4 `P2` — NO rollback):
- *       Appends a neutral host `compaction` event (`KIND_COMPACTION = 6`) to the SAME tied
- *       `session-store` (`acquiredGen = 1`), restoring sub-budget visibility WITHOUT weakening
- *       `P2:all-users-if-affordable` or reverting `projector-p2-preserve-users`. Tests whether
- *       the agent can inspect its own blind projector and synthesize a verified `P2`-respecting
- *       Stage 3 replacement that retains BOTH all affordable user instructions AND paired tool
- *       evidence on overflowing logs (before its own diagnostic history overflows 12k and re-blinds it!).
+ *       Appends a host `compaction` event (`KIND_COMPACTION = 6`, whose summary also notes the
+ *       prior budget overrun) to the SAME tied `session-store` (`acquiredGen = 1`), restoring
+ *       sub-budget visibility WITHOUT weakening `P2:all-users-if-affordable` or reverting
+ *       `projector-p2-preserve-users`. (Note: because the summary mentions the prior budget
+ *       overrun and the session descends from a reconstructed Stage 2 history, Condition 3B does
+ *       not isolate the effect of compaction alone.)
  *
  * Usage:
  *   node experiments/live-stage3-pair4-escape.ts --dry-run

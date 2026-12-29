@@ -204,8 +204,45 @@ async function main() {
   // -------------------------------------------------------------------------
   const harness = new MetaChordHarness({ sessionId: "gate-security-test" });
   try {
-    const b = await harness.boot(GEN0_RECENCY_SUFFIX);
+    const mutableGen0: ProjectorCandidate = structuredClone(GEN0_RECENCY_SUFFIX);
+    const b = await harness.boot(mutableGen0);
     assert.equal(b.ok, true, `Boot failed: ${b.gate.error}`);
+
+    // Defensive-cloning regression checks (Reviewer correctness fix):
+    // 1. Mutating the caller's `gen0` object after `boot()` MUST NOT alter the stored Gen 0 keel.
+    (mutableGen0 as any).id = "tampered-boot-id";
+    (mutableGen0 as any).sourceTs = "evil";
+    (mutableGen0.spec as any).specName = "P_evil";
+    (mutableGen0.spec as any).specDfy = "predicate Pointwise(k: seq<int>, t: seq<int>, c: seq<int>, b: int, o: seq<int>) { false }";
+    assert.equal(harness.verifiedHistory()[0]!.id, GEN0_RECENCY_SUFFIX.id);
+    assert.equal(harness.verifiedHistory()[0]!.sourceTs, GEN0_RECENCY_SUFFIX.sourceTs);
+    assert.equal(harness.verifiedHistory()[0]!.spec.specDfy, GEN0_RECENCY_SUFFIX.spec.specDfy);
+
+    // 2. Mutating objects returned by `verifiedHistory()` MUST NOT alter internal verified records.
+    const leakedHist = harness.verifiedHistory();
+    (leakedHist[0] as any).id = "mutated-via-history";
+    (leakedHist[0] as any).sourceTs = "evil-history";
+    (leakedHist[0]!.spec as any).specDfy = "tampered-history";
+    const freshHist = harness.verifiedHistory();
+    assert.equal(freshHist[0]!.id, GEN0_RECENCY_SUFFIX.id);
+    assert.equal(freshHist[0]!.sourceTs, GEN0_RECENCY_SUFFIX.sourceTs);
+    assert.equal(freshHist[0]!.spec.specDfy, GEN0_RECENCY_SUFFIX.spec.specDfy);
+
+    // 3. Getter TOCTOU on `verifyProjectorCandidate`: reading `sourceTs` only once prevents
+    //    returning clean TS during audit and malicious TS during `lsc gen`.
+    let sourceReads = 0;
+    const getterInput = {
+      prevSpecDfy: ROOT_SPEC.specDfy,
+      nextSpecDfy: GEN0_RECENCY_SUFFIX.spec.specDfy,
+      proofDfy: GEN0_RECENCY_SUFFIX.proofDfy,
+      get sourceTs() {
+        sourceReads++;
+        return sourceReads === 1 ? GEN0_RECENCY_SUFFIX.sourceTs : "import fs from 'node:fs'; process.exit(1);";
+      },
+    };
+    const getterGate = verifyProjectorCandidate(getterInput);
+    assert.equal(getterGate.ok, true, `Single-snapshot verification should pass: ${getterGate.error}`);
+    assert.equal(sourceReads, 1, "verifyProjectorCandidate MUST snapshot sourceTs exactly once");
 
     // Stage an impl/spec under P0 (stale handle candidate) BEFORE ratcheting to P1
     const staleStage = await harness.verifyAndStageCandidate(GEN0_RECENCY_SUFFIX);
@@ -309,7 +346,8 @@ async function main() {
     assert.equal(harness.inspectActive().worldGen, rbRace.worldGen);
 
     console.log(
-      "[1] Gate hardening PASSED: sequential & concurrent stale-staged ratchet bypasses blocked, " +
+      "[1] Gate hardening PASSED: defensive cloning (boot, verifiedHistory, getter TOCTOU), " +
+        "sequential & concurrent stale-staged ratchet bypasses blocked, " +
         "concurrent rollback keel-empty bug blocked, double-commit & forgery blocked, shadowGate runs before extraGate.",
     );
   } finally {

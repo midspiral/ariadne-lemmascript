@@ -64,7 +64,7 @@ Four simple ideas hold the system together:
 
 ## 3. Try It Locally (No API Key Needed)
 
-You need Node.js 24+, Dafny 4.11+, and sibling checkouts of `../LemmaScript` and `../chord-lemmascript`. Run these commands one at a time (running multiple Dafny processes simultaneously can cause timeouts).
+You need Node.js 24+, Dafny 4.11+, and sibling checkouts of `../LemmaScript` and `../chord-lemmascript`. Run `npm install` once, then run these commands one at a time (running multiple Dafny processes simultaneously can cause timeouts).
 
 ### Step 1: Watch the ratchet and live recovery (`npm run prototype`)
 
@@ -125,7 +125,7 @@ Designing a fix is different from proving it.
 Even when the formal rules *permit* a better future, the agent's current implementation controls whether it can observe enough to reach it.
 - **Forgetting its own repair prompt:** In Stage 2, the agent's own Stage 1 selector dropped the 143-token prompt telling it to repair itself — even though over 1,400 tokens of budget were unused. In a controlled paired experiment across two models, two selectors obeying the **exact same proved rule** differed only on that one prompt: when it was dropped, the agent replied `"Acknowledged."` and stopped (`6/6` runs); when it was kept, the agent kept diagnosing (`6/6` runs).
 - **Strengthening the rules while blinding itself:** One Stage 2 run successfully strengthened its rule to keep *all* user messages, but handled overflow by dropping *every* tool result. It passed both gates, locked out the old selector, and then trapped itself: whenever the session overflowed, every diagnostic tool call vanished immediately (`0/12` tool results visible), leaving the agent repeating the exact same inspection calls in a loop even though a valid escape existed under its own rules.
-- **Even the repaired selector had a subtle blind spot:** Replaying the completed Stage 3 fix over the archived logs restored tool feedback everywhere (`37/37` follow-up calls), yet still dropped the diagnostic trace in `10/10` direct overflow calls — because the agent called several tools in parallel with the trace tool *first*, and the fix only kept the *last* tool result.
+- **Even the repaired selector shows `37/37` alongside `0/10`:** Replaying the completed Stage 3 fix over the archived logs restores tool feedback on **every** recorded Stage 3 follow-up (`37/37`) and resolves every affordable Stage 2 snapshot (`58/58`), yet still drops **every** diagnostic trace requested in the direct overflow runs (`0/10`) — because the agent calls several tools in parallel with the trace tool *first*, and the fix only keeps the *last* tool pair, even though the entire batch fits comfortably in budget. *(Note: the Stage 3 runs start from reconstructed Stage 2 histories, and the post-compaction summary also informs the model of the prior budget overrun, so those runs do not isolate compaction alone.)*
 
 **The takeaway:** Earlier work ([`theseus-lemmascript`](../theseus-lemmascript)) distinguished *present behavior* from *admissible futures* (what the rules permit). MetaChord adds a third dimension: **whether the system's current implementation still lets it observe enough of itself to reach those futures.**
 

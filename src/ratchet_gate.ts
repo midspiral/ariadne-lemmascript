@@ -192,13 +192,19 @@ export function verifyProjectorCandidate(
   options: { timeoutMs?: number; verificationTimeLimitSec?: number; randomSeed?: number } = {},
 ): GateOutcome {
   const start = Date.now();
+  // Snapshot all fields ONCE to prevent getter TOCTOU or concurrent caller mutation.
+  const prevSpecDfy = String(input.prevSpecDfy);
+  const nextSpecDfy = String(input.nextSpecDfy);
+  const sourceTs = String(input.sourceTs);
+  const proofDfy = String(input.proofDfy);
   const timeoutMs = options.timeoutMs ?? 60_000;
   const vLimit = options.verificationTimeLimitSec ?? 25;
+  const randomSeed = options.randomSeed;
 
-  if (!input.sourceTs.includes("//@ backend dafny")) {
+  if (!sourceTs.includes("//@ backend dafny")) {
     return { ok: false, stage: "audit_ts", error: "Missing `//@ backend dafny`", durationMs: Date.now() - start };
   }
-  if (/\/\/@\s*(assume|extern|skip|havoc|impure|autohavoc|type)\b/.test(input.sourceTs)) {
+  if (/\/\/@\s*(assume|extern|skip|havoc|impure|autohavoc|type)\b/.test(sourceTs)) {
     return {
       ok: false,
       stage: "audit_ts",
@@ -206,7 +212,7 @@ export function verifyProjectorCandidate(
       durationMs: Date.now() - start,
     };
   }
-  const tsCode = stripTsComments(input.sourceTs);
+  const tsCode = stripTsComments(sourceTs);
   for (const [re, label] of FORBIDDEN_TS) {
     if (re.test(tsCode)) {
       return { ok: false, stage: "audit_ts", error: `Forbidden TS construct: ${label}`, durationMs: Date.now() - start };
@@ -217,9 +223,9 @@ export function verifyProjectorCandidate(
   }
 
   for (const [stage, err] of [
-    ["audit_spec", auditSpecDfy(input.prevSpecDfy)],
-    ["audit_spec", auditSpecDfy(input.nextSpecDfy)],
-    ["audit_dfy", auditProofDfy(input.proofDfy)],
+    ["audit_spec", auditSpecDfy(prevSpecDfy)],
+    ["audit_spec", auditSpecDfy(nextSpecDfy)],
+    ["audit_dfy", auditProofDfy(proofDfy)],
   ] as const) {
     if (err) return { ok: false, stage, error: err, durationMs: Date.now() - start };
   }
@@ -230,7 +236,7 @@ export function verifyProjectorCandidate(
     const genPath = join(dir, "candidate.dfy.gen");
     const dfyPath = join(dir, "candidate.dfy");
     const harnessPath = join(dir, "harness.dfy");
-    writeFileSync(tsPath, input.sourceTs, "utf8");
+    writeFileSync(tsPath, sourceTs, "utf8");
 
     const gen = spawnSync(process.execPath, [LSC, "gen", "--backend=dafny", tsPath], {
       cwd: dir,
@@ -247,7 +253,7 @@ export function verifyProjectorCandidate(
     }
 
     const generated = readFileSync(genPath, "utf8");
-    const fullDfy = `${generated.trimEnd()}\n\n// --- Candidate proof ---\n${input.proofDfy.trim()}\n`;
+    const fullDfy = `${generated.trimEnd()}\n\n// --- Candidate proof ---\n${proofDfy.trim()}\n`;
     writeFileSync(dfyPath, fullDfy, "utf8");
 
     const fullAudit = auditProofDfy(fullDfy);
@@ -271,8 +277,8 @@ export function verifyProjectorCandidate(
 
     copyFileSync(ROOT_DFY, join(dir, "root.dfy"));
     copyFileSync(HARNESS_DFY, harnessPath);
-    writeFileSync(join(dir, "next_spec.dfy"), wrapSpecModule("NextSpec", input.nextSpecDfy), "utf8");
-    const sameSpec = input.prevSpecDfy.trim() === input.nextSpecDfy.trim();
+    writeFileSync(join(dir, "next_spec.dfy"), wrapSpecModule("NextSpec", nextSpecDfy), "utf8");
+    const sameSpec = prevSpecDfy.trim() === nextSpecDfy.trim();
     const prevSpecFile = sameSpec
       ? [
           `include "root.dfy"`,
@@ -289,12 +295,12 @@ export function verifyProjectorCandidate(
           `}`,
           ``,
         ].join("\n")
-      : wrapSpecModule("PrevSpec", input.prevSpecDfy);
+      : wrapSpecModule("PrevSpec", prevSpecDfy);
     writeFileSync(join(dir, "prev_spec.dfy"), prevSpecFile, "utf8");
 
     const args = ["verify", "--verify-included-files", "--verification-time-limit", String(vLimit)];
-    if (options.randomSeed !== undefined) {
-      args.push("--boogie", `/randomSeed:${options.randomSeed}`);
+    if (randomSeed !== undefined) {
+      args.push("--boogie", `/randomSeed:${randomSeed}`);
     }
     if (process.env.DAFNY_SOLVER_PATH) args.push("--solver-path", process.env.DAFNY_SOLVER_PATH);
     args.push(harnessPath);
@@ -843,12 +849,18 @@ export async function runShadowProbes(
   timeoutMs = 3_000,
 ): Promise<GateOutcome> {
   const start = Date.now();
+  const frozenSourceTs = String(sourceTs);
+  const frozenProbes = probes.map((p) => ({
+    name: String(p.name),
+    input: structuredClone(p.input),
+    check: p.check,
+  }));
   return new Promise<GateOutcome>((resolvePromise) => {
     const worker = new Worker(SHADOW_WORKER, {
       env: {},
       workerData: {
-        sourceTs,
-        probes: probes.map((p) => ({ name: p.name, input: p.input })),
+        sourceTs: frozenSourceTs,
+        probes: frozenProbes.map((p) => ({ name: p.name, input: p.input })),
       },
     });
     let settled = false;
@@ -879,8 +891,8 @@ export async function runShadowProbes(
         });
         return;
       }
-      for (let i = 0; i < probes.length; i++) {
-        const probe = probes[i]!;
+      for (let i = 0; i < frozenProbes.length; i++) {
+        const probe = frozenProbes[i]!;
         const actual = msg.results[i]?.out ?? [];
         const err = probe.check?.(actual);
         if (err) {
@@ -896,12 +908,12 @@ export async function runShadowProbes(
       finish({ ok: true, stage: "verified", durationMs: Date.now() - start });
     });
 
-    worker.once("error", (err) => {
+    worker.once("error", (err: unknown) => {
       finish({
         ok: false,
         stage: "shadow_failed",
         durationMs: Date.now() - start,
-        error: err.message,
+        error: err instanceof Error ? err.message : String(err),
       });
     });
 

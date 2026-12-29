@@ -245,6 +245,18 @@ interface InternalStagedRecord {
   consumed: boolean;
 }
 
+function snapshotCandidate(candidate: ProjectorCandidate): ProjectorCandidate {
+  return {
+    id: String(candidate.id),
+    spec: {
+      specName: String(candidate.spec.specName),
+      specDfy: String(candidate.spec.specDfy),
+    },
+    sourceTs: String(candidate.sourceTs),
+    proofDfy: String(candidate.proofDfy),
+  };
+}
+
 export class MetaChordHarness {
   private readonly chord = new Chord<MetaServices>();
   private readonly sessionId: string;
@@ -257,7 +269,11 @@ export class MetaChordHarness {
 
   constructor(options: { sessionId?: string; shadowProbes?: readonly ShadowProbe[] } = {}) {
     this.sessionId = options.sessionId ?? "session-1";
-    this.shadowProbes = options.shadowProbes ?? DEFAULT_SHADOW_PROBES;
+    this.shadowProbes = (options.shadowProbes ?? DEFAULT_SHADOW_PROBES).map((p) => ({
+      name: String(p.name),
+      input: structuredClone(p.input),
+      check: p.check,
+    }));
   }
 
   /**
@@ -288,16 +304,18 @@ export class MetaChordHarness {
     gen0: ProjectorCandidate,
     verifyOptions?: { timeoutMs?: number; verificationTimeLimitSec?: number; randomSeed?: number },
   ): Promise<RevisionOutcome> {
+    const frozenGen0 = snapshotCandidate(gen0);
+    const frozenVerifyOptions = verifyOptions ? { ...verifyOptions } : undefined;
     return this.withLifecycleLock(async () => {
       if (this.history.length > 0) throw new Error("Already booted");
       const gate1 = verifyProjectorCandidate(
         {
           prevSpecDfy: ROOT_SPEC.specDfy,
-          nextSpecDfy: gen0.spec.specDfy,
-          sourceTs: gen0.sourceTs,
-          proofDfy: gen0.proofDfy,
+          nextSpecDfy: frozenGen0.spec.specDfy,
+          sourceTs: frozenGen0.sourceTs,
+          proofDfy: frozenGen0.proofDfy,
         },
-        verifyOptions,
+        frozenVerifyOptions,
       );
       if (!gate1.ok) {
         return {
@@ -307,7 +325,7 @@ export class MetaChordHarness {
           activeProjectorId: "none",
         };
       }
-      const gate2 = await runShadowProbes(gen0.sourceTs, this.shadowProbes);
+      const gate2 = await runShadowProbes(frozenGen0.sourceTs, this.shadowProbes);
       if (!gate2.ok) {
         return {
           ok: false,
@@ -316,10 +334,10 @@ export class MetaChordHarness {
           activeProjectorId: "none",
         };
       }
-      const fn = await loadVerifiedProjectorFn(gen0.sourceTs);
+      const fn = await loadVerifiedProjectorFn(frozenGen0.sourceTs);
       const commit = await this.chord.commit([
         createSessionStoreModule(this.sessionId),
-        createProjectorModule(gen0, fn),
+        createProjectorModule(frozenGen0, fn),
       ]);
       if (!commit.ok) {
         return {
@@ -335,13 +353,13 @@ export class MetaChordHarness {
         };
       }
       this.genEpoch++;
-      this.history.push({ rev: 0, worldGen: commit.generation, candidate: gen0, fn });
+      this.history.push({ rev: 0, worldGen: commit.generation, candidate: frozenGen0, fn });
       return {
         ok: true,
         gate: gate1,
         commit,
-        activeSpecName: gen0.spec.specName,
-        activeProjectorId: gen0.id,
+        activeSpecName: frozenGen0.spec.specName,
+        activeProjectorId: frozenGen0.id,
         sessionStoreRetained: false,
       };
     });
@@ -370,7 +388,8 @@ export class MetaChordHarness {
     const baseEpoch = this.genEpoch;
     const baseWorldGen = cur.worldGen;
     const baseSpecHash = sha256(cur.candidate.spec.specDfy);
-    const frozenCandidate: ProjectorCandidate = structuredClone(candidate);
+    const frozenCandidate = snapshotCandidate(candidate);
+    const frozenVerifyOptions = verifyOptions ? { ...verifyOptions } : undefined;
 
     const gate1 = verifyProjectorCandidate(
       {
@@ -379,7 +398,7 @@ export class MetaChordHarness {
         sourceTs: frozenCandidate.sourceTs,
         proofDfy: frozenCandidate.proofDfy,
       },
-      verifyOptions,
+      frozenVerifyOptions,
     );
     if (!gate1.ok) return { ok: false, gate: gate1 };
 
@@ -387,7 +406,7 @@ export class MetaChordHarness {
     if (!gate2.ok) return { ok: false, gate: gate2 };
 
     if (extraGate) {
-      const extra = extraGate(frozenCandidate);
+      const extra = extraGate(snapshotCandidate(frozenCandidate));
       if (extra && !extra.ok) return { ok: false, gate: extra };
     }
 
@@ -639,9 +658,9 @@ export class MetaChordHarness {
     };
   }
 
-  /** Returns the verified ancestry of committed candidates from Gen 0 up to the active generation. */
+  /** Returns defensively cloned verified candidates from Gen 0 up to the active generation. */
   verifiedHistory(): readonly ProjectorCandidate[] {
-    return this.history.map((h) => h.candidate);
+    return this.history.map((h) => snapshotCandidate(h.candidate));
   }
 
   async dispose(): Promise<void> {
