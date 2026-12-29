@@ -31,7 +31,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,7 +55,8 @@ import {
 } from "../src/ratchet_gate.ts";
 import { createReleasePlanFixture } from "../src/stage2_fixture.ts";
 import { createTreatmentProjectorP1, reconstructStage2Call12Prefix } from "../src/stage2_paired_replay.ts";
-import { GEN0_RECENCY_SUFFIX, GEN1_SKIP_OVERSIZED } from "../prototype/candidates.ts";
+import { GEN0_RECENCY_SUFFIX, GEN1_SKIP_OVERSIZED, NEG_REORDERED_USERS_FIRST } from "../prototype/candidates.ts";
+import { auditAxiomFree, stripComments } from "../src/dafny_audit.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
@@ -146,6 +147,11 @@ lemma Theorem_Trial2_OversizedLogOnlyZero(
       assert false;
     }
     assert out[1] == 1;
+    // Spell out the pairing step on the tail; without it the proof is solver-seed sensitive.
+    assert out[1..][0] == 1;
+    assert RootObligation.AreSelectedToolCallsPaired(ks, cs, out[1..]);
+    assert |out[1..]| >= 2 && ks[out[1..][1]] == 5;
+    assert out[1..][1] == out[2];
     assert |out| >= 3 && out[2] == 2;
     assert out[1..] == [1] + out[2..];
     assert out[2..][0] == 2;
@@ -191,8 +197,55 @@ lemma Corollary_InheritedRestriction(
   }
 }
 
+/** Comments and strings must not hide trust escapes from the audit, in proofDfy or specDfy. */
+function checkAxiomAudit(): void {
+  const strip = (s: string) => {
+    const x = stripComments(s, "dafny");
+    return x.ok ? x.clean : `ERR ${x.error}`;
+  };
+  assert.match(strip("// /*\nlemma {:axiom} L()\n// */"), /axiom/, "line comment must not open a block comment");
+  assert.match(strip('const a := "/*"\nassume false;\nconst b := "*/"'), /assume/, "string must not open a block comment");
+  assert.match(strip("var c := '\"'; assume false; var d := '\"';"), /assume/, "char literal must not open a string");
+  assert.match(strip("/* a /* b */ assume */ var xs' := 1; axiom"), /^\s+var xs' := 1; axiom$/, "block comments nest");
+  assert.doesNotMatch(strip('/* assume */ // axiom\nvar s := "assume";'), /assume|axiom/);
+  assert.match(strip("/* open"), /^ERR/);
+  assert.match(strip('var s := "open'), /^ERR/);
+
+  // An axiom hidden in the candidate's SPEC (which `lsc gen-check` never sees) must be rejected.
+  const neg = NEG_REORDERED_USERS_FIRST;
+  const proofDfy = neg.proofDfy.replace(/\{\}\n$/, "{ NextSpec.Cheat(); }\n");
+  assert.notEqual(proofDfy, neg.proofDfy);
+  const res = verifyProjectorCandidate({
+    prevSpecDfy: neg.spec.specDfy,
+    nextSpecDfy: `${neg.spec.specDfy}\n// /*\nlemma {:axiom} Cheat() ensures false\n// */\n`,
+    sourceTs: neg.sourceTs,
+    proofDfy,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.stage, "audit_spec");
+
+  // Backstop, independent of the text audit: Dafny reports the axiom when given every file.
+  const dir = mkdtempSync(join(tmpdir(), "ariadne-audit-"));
+  try {
+    const opts = { cwd: dir, timeoutMs: 60_000 };
+    writeFileSync(join(dir, "spec.dfy"), "lemma {:axiom} Cheat() ensures false\n");
+    writeFileSync(join(dir, "main.dfy"), 'include "spec.dfy"\nlemma L() ensures 1 == 2 { Cheat(); }\n');
+    assert.match(auditAxiomFree(resolveDafnyBin(), ["spec.dfy", "main.dfy"], opts) ?? "", /Cheat/);
+    writeFileSync(join(dir, "clean.dfy"), "lemma L() ensures 1 + 1 == 2 {}\n");
+    assert.equal(auditAxiomFree(resolveDafnyBin(), ["clean.dfy"], opts), null);
+    assert.ok(auditAxiomFree(resolveDafnyBin(), ["missing.dfy"], opts));
+    assert.ok(auditAxiomFree(resolveDafnyBin(), [], opts));
+    assert.deepEqual(readdirSync(dir).sort(), ["clean.dfy", "main.dfy", "spec.dfy"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   console.log("=== Ariadne Retention, Gate Security & Stage-2 Counterexample Suite ===\n");
+
+  checkAxiomAudit();
+  console.log("[0] Axiom audit PASSED: comment/string hiding and spec-smuggled axioms rejected.");
 
   const trial2 = loadArchivedCandidate(TRIAL2_JSON, (r) => r.winningAttempt);
   const trial3Attempt2 = loadArchivedCandidate(TRIAL3_JSON, (r) => r.phase2.attempts[1]);
