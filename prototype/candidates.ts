@@ -936,6 +936,8 @@ lemma Lemma_UserReservedSound(
       var tailSel := selectUserReservedNewest(tail, kinds, tokens, spare);
       var out := [i0] + tailSel;
       assert out[0] == i0 && out[1..] == tailSel;
+      assert RootObligation.SumSelectedTokens(tokens, out) == tokens[i0] + RootObligation.SumSelectedTokens(tokens, tailSel);
+      assert NextSpec.SumUserTokens(vis, kinds, tokens) == tokens[i0] + NextSpec.SumUserTokens(tail, kinds, tokens);
       assert NextSpec.ContainsIdx(out, i0) by { assert out[0] == i0; }
       forall x | NextSpec.ContainsIdx(tailSel, x) ensures NextSpec.ContainsIdx(out, x) {
         var k :| 0 <= k < |tailSel| && tailSel[k] == x;
@@ -1245,6 +1247,97 @@ lemma Lemma_SkipOldestSound(
   }
 }
 
+lemma Lemma_Prepend1Contains(a: int, tail: seq<int>)
+  ensures NextSpec.ContainsIdx([a] + tail, a)
+  ensures forall x :: NextSpec.ContainsIdx(tail, x) ==> NextSpec.ContainsIdx([a] + tail, x)
+{
+  var out := [a] + tail;
+  assert out[0] == a;
+  forall x | NextSpec.ContainsIdx(tail, x) ensures NextSpec.ContainsIdx(out, x) {
+    var k :| 0 <= k < |tail| && tail[k] == x;
+    assert out[k + 1] == x;
+  }
+}
+
+lemma Lemma_Prepend2Contains(a: int, b: int, tail: seq<int>)
+  ensures NextSpec.ContainsIdx([a, b] + tail, a)
+  ensures forall x :: NextSpec.ContainsIdx(tail, x) ==> NextSpec.ContainsIdx([a, b] + tail, x)
+{
+  var out := [a, b] + tail;
+  assert out[0] == a;
+  forall x | NextSpec.ContainsIdx(tail, x) ensures NextSpec.ContainsIdx(out, x) {
+    var k :| 0 <= k < |tail| && tail[k] == x;
+    assert out[k + 2] == x;
+  }
+}
+
+lemma Lemma_UserReservedOldestBasic(
+  vis: seq<int>, kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, spareRem: int
+)
+  requires RootObligation.ValidLog(kinds, tokens, callIds) && spareRem >= 0
+  requires RootObligation.ValidIndices(|kinds|, vis)
+  requires RootObligation.AreSelectedToolCallsPaired(kinds, callIds, vis)
+  ensures var out := selectUserReservedOldest(vis, kinds, tokens, spareRem);
+    var userTok := NextSpec.SumUserTokens(vis, kinds, tokens);
+    IsSubseqOf(out, vis) &&
+    RootObligation.ValidIndices(|kinds|, out) &&
+    RootObligation.AreSelectedToolCallsPaired(kinds, callIds, out) &&
+    RootObligation.SumSelectedTokens(tokens, out) <= userTok + spareRem &&
+    RootObligation.SumSelectedTokens(tokens, out) >= userTok
+  decreases |vis|
+{
+  if |vis| == 0 {
+  } else {
+    var i0 := vis[0];
+    if kinds[i0] == 1 {
+      var tail := vis[1..];
+      Lemma_UserReservedOldestBasic(tail, kinds, tokens, callIds, spareRem);
+      var tailSel := selectUserReservedOldest(tail, kinds, tokens, spareRem);
+      var out := [i0] + tailSel;
+      assert out[0] == i0 && out[1..] == tailSel;
+      assert RootObligation.SumSelectedTokens(tokens, out) == tokens[i0] + RootObligation.SumSelectedTokens(tokens, tailSel);
+      assert NextSpec.SumUserTokens(vis, kinds, tokens) == tokens[i0] + NextSpec.SumUserTokens(tail, kinds, tokens);
+    } else if kinds[i0] == 4 && |vis| >= 2 {
+      var i1 := vis[1];
+      var tail := vis[2..];
+      assert kinds[i1] == 5;
+      assert vis[1..][0] == i1 && vis[1..][1..] == tail;
+      assert NextSpec.SumUserTokens(vis, kinds, tokens) == NextSpec.SumUserTokens(tail, kinds, tokens);
+      var cost := tokens[i0] + tokens[i1];
+      if cost <= spareRem {
+        Lemma_UserReservedOldestBasic(tail, kinds, tokens, callIds, spareRem - cost);
+        var tailSel := selectUserReservedOldest(tail, kinds, tokens, spareRem - cost);
+        var out := [i0, i1] + tailSel;
+        assert out[0] == i0 && out[1] == i1 && out[2..] == tailSel;
+        assert ([i0, i1] + tailSel)[1..] == [i1] + tailSel;
+        assert ([i1] + tailSel)[1..] == tailSel;
+        assert RootObligation.SumSelectedTokens(tokens, out) == cost + RootObligation.SumSelectedTokens(tokens, tailSel);
+      } else {
+        Lemma_UserReservedOldestBasic(tail, kinds, tokens, callIds, spareRem);
+        var tailSel := selectUserReservedOldest(tail, kinds, tokens, spareRem);
+        assert vis == [i0] + ([i1] + tail);
+        Lemma_SubseqCons(tailSel, tail, i1);
+        Lemma_SubseqCons(tailSel, [i1] + tail, i0);
+      }
+    } else {
+      var tail := vis[1..];
+      assert NextSpec.SumUserTokens(vis, kinds, tokens) == NextSpec.SumUserTokens(tail, kinds, tokens);
+      if tokens[i0] <= spareRem {
+        Lemma_UserReservedOldestBasic(tail, kinds, tokens, callIds, spareRem - tokens[i0]);
+        var tailSel := selectUserReservedOldest(tail, kinds, tokens, spareRem - tokens[i0]);
+        var out := [i0] + tailSel;
+        assert out[0] == i0 && out[1..] == tailSel;
+        assert RootObligation.SumSelectedTokens(tokens, out) == tokens[i0] + RootObligation.SumSelectedTokens(tokens, tailSel);
+      } else {
+        Lemma_UserReservedOldestBasic(tail, kinds, tokens, callIds, spareRem);
+        var tailSel := selectUserReservedOldest(tail, kinds, tokens, spareRem);
+        assert vis == [i0] + tail;
+        Lemma_SubseqCons(tailSel, tail, i0);
+      }
+    }
+  }
+}
+
 lemma Lemma_UserReservedOldestSound(
   vis: seq<int>, kinds: seq<int>, tokens: seq<int>, callIds: seq<int>, spareRem: int
 )
@@ -1262,6 +1355,7 @@ lemma Lemma_UserReservedOldestSound(
     NextSpec.NoFittingChunkSkipped(vis, kinds, tokens, out, (userTok + spareRem) - RootObligation.SumSelectedTokens(tokens, out))
   decreases |vis|
 {
+  Lemma_UserReservedOldestBasic(vis, kinds, tokens, callIds, spareRem);
   if |vis| == 0 {
   } else {
     var i0 := vis[0];
@@ -1271,21 +1365,20 @@ lemma Lemma_UserReservedOldestSound(
       var tailSel := selectUserReservedOldest(tail, kinds, tokens, spareRem);
       var out := [i0] + tailSel;
       assert out[0] == i0 && out[1..] == tailSel;
-      assert NextSpec.ContainsIdx(out, i0) by { assert out[0] == i0; }
-      forall x | NextSpec.ContainsIdx(tailSel, x) ensures NextSpec.ContainsIdx(out, x) {
-        var k :| 0 <= k < |tailSel| && tailSel[k] == x;
-        assert out[k + 1] == x;
-      }
+      assert RootObligation.SumSelectedTokens(tokens, out) == tokens[i0] + RootObligation.SumSelectedTokens(tokens, tailSel);
+      assert NextSpec.SumUserTokens(vis, kinds, tokens) == tokens[i0] + NextSpec.SumUserTokens(tail, kinds, tokens);
+      Lemma_Prepend1Contains(i0, tailSel);
       Lemma_AllUsersMono(tail, kinds, tailSel, out);
-      Lemma_NoFittingChunkMono(
-        tail, kinds, tokens, tailSel, out,
-        (NextSpec.SumUserTokens(tail, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, tailSel),
-        (NextSpec.SumUserTokens(vis, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, out)
-      );
+      var remTail := (NextSpec.SumUserTokens(tail, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, tailSel);
+      var remOut := (NextSpec.SumUserTokens(vis, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, out);
+      assert remOut == remTail;
+      Lemma_NoFittingChunkMono(tail, kinds, tokens, tailSel, out, remTail, remOut);
     } else if kinds[i0] == 4 && |vis| >= 2 {
       var i1 := vis[1];
       var tail := vis[2..];
       assert kinds[i1] == 5;
+      assert vis[1..][0] == i1 && vis[1..][1..] == tail;
+      assert NextSpec.SumUserTokens(vis, kinds, tokens) == NextSpec.SumUserTokens(tail, kinds, tokens);
       var cost := tokens[i0] + tokens[i1];
       if cost <= spareRem {
         Lemma_UserReservedOldestSound(tail, kinds, tokens, callIds, spareRem - cost);
@@ -1295,48 +1388,36 @@ lemma Lemma_UserReservedOldestSound(
         assert ([i0, i1] + tailSel)[1..] == [i1] + tailSel;
         assert ([i1] + tailSel)[1..] == tailSel;
         assert RootObligation.SumSelectedTokens(tokens, out) == cost + RootObligation.SumSelectedTokens(tokens, tailSel);
-        assert NextSpec.SumUserTokens(vis, kinds, tokens) == NextSpec.SumUserTokens(tail, kinds, tokens);
-        assert NextSpec.ContainsIdx(out, i0) by { assert out[0] == i0; }
-        forall x | NextSpec.ContainsIdx(tailSel, x) ensures NextSpec.ContainsIdx(out, x) {
-          var k :| 0 <= k < |tailSel| && tailSel[k] == x;
-          assert out[k + 2] == x;
-        }
+        Lemma_Prepend2Contains(i0, i1, tailSel);
         Lemma_AllUsersMono(tail, kinds, tailSel, out);
-        Lemma_NoFittingChunkMono(
-          tail, kinds, tokens, tailSel, out,
-          (NextSpec.SumUserTokens(tail, kinds, tokens) + (spareRem - cost)) - RootObligation.SumSelectedTokens(tokens, tailSel),
-          (NextSpec.SumUserTokens(vis, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, out)
-        );
+        var remTail := (NextSpec.SumUserTokens(tail, kinds, tokens) + (spareRem - cost)) - RootObligation.SumSelectedTokens(tokens, tailSel);
+        var remOut := (NextSpec.SumUserTokens(vis, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, out);
+        assert remOut == remTail;
+        Lemma_NoFittingChunkMono(tail, kinds, tokens, tailSel, out, remTail, remOut);
       } else {
         Lemma_UserReservedOldestSound(tail, kinds, tokens, callIds, spareRem);
         var tailSel := selectUserReservedOldest(tail, kinds, tokens, spareRem);
-        assert vis == [i0] + ([i1] + tail);
-        Lemma_SubseqCons(tailSel, tail, i1);
-        Lemma_SubseqCons(tailSel, [i1] + tail, i0);
+        assert (NextSpec.SumUserTokens(vis, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, tailSel) <= spareRem;
       }
     } else {
       var tail := vis[1..];
+      assert NextSpec.SumUserTokens(vis, kinds, tokens) == NextSpec.SumUserTokens(tail, kinds, tokens);
       if tokens[i0] <= spareRem {
         Lemma_UserReservedOldestSound(tail, kinds, tokens, callIds, spareRem - tokens[i0]);
         var tailSel := selectUserReservedOldest(tail, kinds, tokens, spareRem - tokens[i0]);
         var out := [i0] + tailSel;
         assert out[0] == i0 && out[1..] == tailSel;
-        assert NextSpec.ContainsIdx(out, i0) by { assert out[0] == i0; }
-        forall x | NextSpec.ContainsIdx(tailSel, x) ensures NextSpec.ContainsIdx(out, x) {
-          var k :| 0 <= k < |tailSel| && tailSel[k] == x;
-          assert out[k + 1] == x;
-        }
+        assert RootObligation.SumSelectedTokens(tokens, out) == tokens[i0] + RootObligation.SumSelectedTokens(tokens, tailSel);
+        Lemma_Prepend1Contains(i0, tailSel);
         Lemma_AllUsersMono(tail, kinds, tailSel, out);
-        Lemma_NoFittingChunkMono(
-          tail, kinds, tokens, tailSel, out,
-          (NextSpec.SumUserTokens(tail, kinds, tokens) + (spareRem - tokens[i0])) - RootObligation.SumSelectedTokens(tokens, tailSel),
-          (NextSpec.SumUserTokens(vis, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, out)
-        );
+        var remTail := (NextSpec.SumUserTokens(tail, kinds, tokens) + (spareRem - tokens[i0])) - RootObligation.SumSelectedTokens(tokens, tailSel);
+        var remOut := (NextSpec.SumUserTokens(vis, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, out);
+        assert remOut == remTail;
+        Lemma_NoFittingChunkMono(tail, kinds, tokens, tailSel, out, remTail, remOut);
       } else {
         Lemma_UserReservedOldestSound(tail, kinds, tokens, callIds, spareRem);
         var tailSel := selectUserReservedOldest(tail, kinds, tokens, spareRem);
-        assert vis == [i0] + tail;
-        Lemma_SubseqCons(tailSel, tail, i0);
+        assert (NextSpec.SumUserTokens(vis, kinds, tokens) + spareRem) - RootObligation.SumSelectedTokens(tokens, tailSel) <= spareRem;
       }
     }
   }

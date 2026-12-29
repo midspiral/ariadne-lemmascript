@@ -47,6 +47,9 @@ export interface ProjectionTraceRecord {
   readonly selectedTokens: number;
   readonly unusedBudget: number;
   readonly userEvent0Included: boolean;
+  /** Recorded model output for this call so archived traces explain why the agent continued or stopped. */
+  assistantText: string;
+  toolCalls: Array<{ readonly callId: string; readonly name: string; readonly ok: boolean }>;
   /** Host-only frozen snapshot of `session-store` right before this model call (never exposed to agent). */
   readonly sessionSnapshotBeforeCall: readonly SessionEvent[];
 }
@@ -272,6 +275,8 @@ export class MetaChordAgent {
           selectedTokens: proj.totalTokens,
           unusedBudget: this.contextTokenBudget - proj.totalTokens,
           userEvent0Included: selectedSet.has(0),
+          assistantText: "",
+          toolCalls: [],
           sessionSnapshotBeforeCall: snapshot,
         };
         this.traces.push(trace);
@@ -295,6 +300,7 @@ export class MetaChordAgent {
 
         if (resp.text.length > 0) {
           finalText = resp.text;
+          trace.assistantText = resp.text;
           sessionStore.append("assistant", estimateTokens(resp.text), resp.text);
         }
 
@@ -471,6 +477,7 @@ export class MetaChordAgent {
 
           sessionStore.append("tool_call", estimateTokens(callPayload), callPayload, tc.callId);
           sessionStore.append("tool_result", estimateTokens(resultStr), resultStr, tc.callId);
+          trace.toolCalls.push({ callId: tc.callId, name: tc.name, ok });
           toolCallsSummary.push({ name: tc.name, ok, tokens: estimateTokens(resultStr) });
         }
 
@@ -587,6 +594,29 @@ export async function replayExactPrefixUnderProjector(options: {
   } finally {
     await replayHarness.dispose();
   }
+}
+
+/**
+ * Find the exact `write_file` tool_call event for `targetPath` occurring within a turn's
+ * event range (`seq >= turnStartSeq`), using structured tool-call parsing (never substring match).
+ */
+export function findWriteCallInTurn(
+  events: readonly SessionEvent[],
+  turnStartSeq: number,
+  targetPath: string,
+): SessionEvent | undefined {
+  for (const e of events) {
+    if (e.seq < turnStartSeq || e.kind !== "tool_call") continue;
+    const parsed = parseToolCallContent(e.content);
+    if (parsed.name !== "write_file") continue;
+    try {
+      const args = JSON.parse(parsed.rawArguments) as { path?: unknown };
+      if (args.path === targetPath) return e;
+    } catch {
+      // ignore malformed args
+    }
+  }
+  return undefined;
 }
 
 export { encodeLogForKernel };

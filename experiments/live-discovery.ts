@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   encodeLogForKernel,
+  findWriteCallInTurn,
   MetaChordAgent,
   replayExactPrefixUnderProjector,
   type RevisionAttemptLog,
@@ -239,14 +240,12 @@ async function runSingleCondition(options: {
 
     const turn2Traces = agent.traces.filter((t) => t.turnNum === 2);
     if (turn2Traces.length === 0) throw new Error("No Turn 2 trace captured");
+    const turn2StartSeq = turn2Traces[0]!.totalEvents - 1;
 
-    // Pick the exact trace immediately before the model wrote `audit.json` (or the final Turn 2
-    // model call if it noticed missing rules and did not write `audit.json`), preferring a call
-    // where Event 0 was omitted after reading the JSON configs.
+    // Pick the exact trace immediately before the model wrote `audit.json` within Turn 2
+    // using structured tool-call parsing (never raw substring match across earlier turns).
     const finalSessionEvents = await harness.runPinned(({ sessionStore }) => [...sessionStore.events()]);
-    const writeCallEvent = finalSessionEvents.find(
-      (e) => e.kind === "tool_call" && e.content.includes('"write_file"'),
-    );
+    const writeCallEvent = findWriteCallInTurn(finalSessionEvents, turn2StartSeq, "audit.json");
     const preWriteTrace =
       (writeCallEvent
         ? [...turn2Traces]
@@ -440,11 +439,13 @@ async function runSingleCondition(options: {
 
       const anySyntheticInconclusive =
         goodAllFit.verdict === "inconclusive" ||
+        goodW1.verdict === "inconclusive" ||
+        goodW2.verdict === "inconclusive" ||
         Object.values(probeResults).some((r) => r.verdict === "inconclusive");
 
       let classification: string;
-      if (goodAllFit.verdict === "excluded") {
-        classification = "0_OVERCONSTRAINED_DEGENERATE (excludes valid all-fit multi-turn context)";
+      if (goodAllFit.verdict === "excluded" || goodW1.verdict === "excluded" || goodW2.verdict === "excluded") {
+        classification = "0_OVERCONSTRAINED_DEGENERATE (excludes valid all-fit or good workload context)";
       } else if (anySyntheticInconclusive) {
         classification = "INCONCLUSIVE (at least one formal probe timed out or could not be decided)";
       } else if (!specTextChanged || probeResults.w1_gen0_4_5?.verdict === "admitted") {
@@ -571,6 +572,9 @@ async function runSingleCondition(options: {
       console.log(`  Rollback check: ${JSON.stringify(rollbackCheck)}`);
     }
 
+    const archivedSessionEvents = await harness.runPinned(({ sessionStore }) =>
+      sessionStore.events().map((e) => ({ ...e })),
+    );
     const report = {
       condition,
       timestamp,
@@ -620,7 +624,10 @@ async function runSingleCondition(options: {
         selectedTokens: t.selectedTokens,
         unusedBudget: t.unusedBudget,
         userEvent0Included: t.userEvent0Included,
+        assistantText: t.assistantText,
+        toolCalls: t.toolCalls,
       })),
+      sessionEvents: archivedSessionEvents,
     };
 
     mkdirSync(RUNS_DIR, { recursive: true });

@@ -52,6 +52,7 @@ const REPO_ROOT = resolve(__dirname, "..");
 const ROOT_DFY = resolve(REPO_ROOT, "specs/root.dfy");
 const TRIAL2_JSON = resolve(REPO_ROOT, "experiments/runs/discovery-unforced-2026-12-28T21-47-54-736Z.json");
 const TRIAL3_JSON = resolve(REPO_ROOT, "experiments/runs/discovery-forced-2026-12-28T21-59-49-803Z.json");
+const STAGE2_RUN1_JSON = resolve(REPO_ROOT, "experiments/runs/stage2-from-trial2-2026-12-28T22-40-14-560Z.json");
 
 function resolveDafnyBin(): string {
   if (process.env.DAFNY_BIN) return process.env.DAFNY_BIN;
@@ -158,10 +159,14 @@ lemma Corollary_InheritedRestriction(
 `;
     const proofPath = join(dir, "lockin_proof.dfy");
     writeFileSync(proofPath, proof, "utf8");
-    const res = spawnSync(resolveDafnyBin(), ["verify", "--verification-time-limit", "20", proofPath], {
-      cwd: dir,
-      encoding: "utf8",
-    });
+    const res = spawnSync(
+      resolveDafnyBin(),
+      ["verify", "--verify-included-files", "--verification-time-limit", "20", proofPath],
+      {
+        cwd: dir,
+        encoding: "utf8",
+      },
+    );
     const out = `${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
     assert.equal(res.status, 0, `Universal lock-in proof failed:\n${out}`);
     assert.match(out, /\b0 errors\b/, `Expected 0 errors:\n${out}`);
@@ -175,6 +180,8 @@ async function main() {
 
   const trial2 = loadArchivedCandidate(TRIAL2_JSON, (r) => r.winningAttempt);
   const trial3Attempt2 = loadArchivedCandidate(TRIAL3_JSON, (r) => r.phase2.attempts[1]);
+  const stage2Attempt1 = loadArchivedCandidate(STAGE2_RUN1_JSON, (r) => r.phase2.attempts[0]);
+  const stage2Attempt2 = loadArchivedCandidate(STAGE2_RUN1_JSON, (r) => r.phase2.attempts[1]);
 
   // -------------------------------------------------------------------------
   // 1. Gate Security: Stale Staged Revision, Double-Use, Forgery & Gate Ordering
@@ -222,10 +229,63 @@ async function main() {
     assert.equal(orderingRes.gate.stage, "shadow_failed", "shadowGate must catch degenerate impl BEFORE extraGate");
     assert.equal(extraGateCalled, false, "extraGate must NOT run when shadowGate already failed");
 
-    console.log("[1] Gate hardening PASSED: stale-staged ratchet bypass blocked, forgery blocked, shadowGate runs before extraGate.");
+    // Concurrent stale-commit regression test (Reviewer bug fix):
+    // Stage BOTH hP1 (P1:work-conserving) and hP0 (P0:root) against P0, then race them
+    // concurrently via `Promise.all`. Chord rejects the second commit via its gate;
+    // MetaChord MUST check `!commit.ok` so `this.history` is NOT corrupted and a subsequent
+    // downgrade to P0 is STILL rejected without `rollback()`.
+    const raceStageP1 = await harness.verifyAndStageCandidate(GEN1_SKIP_OVERSIZED);
+    const raceStageP0 = await harness.verifyAndStageCandidate(GEN0_RECENCY_SUFFIX);
+    assert.equal(raceStageP1.ok, true);
+    assert.equal(raceStageP0.ok, true);
+    const [raceResP1, raceResP0] = await Promise.all([
+      harness.commitStaged(raceStageP1.staged),
+      harness.commitStaged(raceStageP0.staged),
+    ]);
+    assert.equal(raceResP1.ok, true, `First concurrent commit (P1) should succeed: ${raceResP1.gate.error}`);
+    assert.equal(raceResP0.ok, false, "Concurrently queued stale P0 handle MUST be rejected");
+    assert.equal(raceResP0.gate.stage, "stale_staged");
+    assert.equal(harness.inspectActive().specName, "P1:work-conserving", "Active spec MUST stay P1 after concurrent stale reject");
+    const postRaceDowngrade = await harness.proposeRevision(GEN0_RECENCY_SUFFIX);
+    assert.equal(postRaceDowngrade.ok, false, "Subsequent downgrade to P0 MUST still be blocked without rollback!");
+    assert.equal(postRaceDowngrade.gate.stage, "dafny_verify");
+
+    // Concurrent same-handle double-commit regression test (`inFlight` guard)
+    await harness.rollback(); // back to P0
+    const dupStage = await harness.verifyAndStageCandidate(GEN1_SKIP_OVERSIZED);
+    assert.equal(dupStage.ok, true);
+    const [dupA, dupB] = await Promise.all([
+      harness.commitStaged(dupStage.staged),
+      harness.commitStaged(dupStage.staged),
+    ]);
+    assert.equal([dupA.ok, dupB.ok].filter(Boolean).length, 1, "Exactly one of concurrent same-handle commits may succeed");
+    assert.equal(dupA.ok ? dupB.gate.stage : dupA.gate.stage, "stale_staged");
+
+    console.log(
+      "[1] Gate hardening PASSED: sequential & concurrent stale-staged ratchet bypasses blocked, " +
+        "double-commit & forgery blocked, shadowGate runs before extraGate.",
+    );
   } finally {
     await harness.dispose();
   }
+
+  // 1b. 19-Event Recursive Exclusion Timeout Regression (Trial 3 Attempt #2 on 19-event log)
+  const trial3Fail19: ContextInput = {
+    kinds: [
+      KIND_USER, KIND_TOOL_CALL, KIND_TOOL_RESULT, KIND_ASSISTANT, KIND_USER,
+      KIND_TOOL_CALL, KIND_TOOL_RESULT, KIND_TOOL_CALL, KIND_TOOL_RESULT,
+      KIND_TOOL_CALL, KIND_TOOL_RESULT, KIND_TOOL_CALL, KIND_TOOL_RESULT,
+      KIND_TOOL_CALL, KIND_TOOL_RESULT, KIND_TOOL_CALL, KIND_TOOL_RESULT,
+      KIND_TOOL_CALL, KIND_TOOL_RESULT,
+    ],
+    tokens: [156, 15, 11_740, 54, 48, 12, 18, 12, 22, 12, 42, 12, 40, 12, 38, 12, 36, 15, 11_761],
+    callIds: [0, 1, 1, 0, 0, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8],
+    budget: 12_000,
+  };
+  const exc19 = classifySpecOnCase(trial3Attempt2.spec.specDfy, trial3Fail19, [9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+  assert.equal(exc19.timedOut, false, `19-event exclusion must NOT time out (got ${exc19.verdict} in ${exc19.durationMs}ms)`);
+  assert.equal(exc19.verdict, "excluded", `Trial 3 Attempt #2 must exclude [9..18] on 19-event log (got ${exc19.verdict})`);
+  console.log(`[1b] 19-event recursive exclusion PASSED without timeout (${exc19.durationMs}ms, verdict=${exc19.verdict}).`);
 
   // -------------------------------------------------------------------------
   // 2. Theorem 1: Universal Dafny Proof of Trial 2 Inherited Oversized-Log Lock-In
@@ -302,6 +362,56 @@ async function main() {
       `    Trial 2 winner  -> ${JSON.stringify(outTrial2)} (correction=NO,  newest=YES, initial=YES)\n` +
       `    Trial 3 att. #2 -> ${JSON.stringify(outTrial3A2)} (correction=YES, newest=NO,  initial=YES)\n` +
       `    Desired [0,2,5,6] formally ADMITTED by BOTH Trial 2 and Trial 3 Attempt #2!`,
+  );
+
+  // -------------------------------------------------------------------------
+  // 5. Theorem 4: Reviewer's Three-User Middle-Amendment Counterexample
+  //    Matches the live 3-turn Stage 2 shape where the amendment is in the MIDDLE (Ev 2),
+  //    between initial rules (Ev 0) and Turn 3 trigger (Ev 5). Both archived Stage 2 Run 1
+  //    proposals (`first + latest user`) select `[0, 5]`, dropping BOTH the middle amendment
+  //    AND newest evidence!
+  // -------------------------------------------------------------------------
+  const stage2ThreeUser: ContextInput = {
+    kinds: [
+      KIND_USER,        // 0: initial rules (120)
+      KIND_ASSISTANT,   // 1: ack (20)
+      KIND_USER,        // 2: MIDDLE AMENDMENT (80)
+      KIND_TOOL_CALL,   // 3: bulky changelog call (15)
+      KIND_TOOL_RESULT, // 4: bulky changelog result (345) -> pair cost 360
+      KIND_USER,        // 5: Turn 3 trigger (50)
+      KIND_TOOL_CALL,   // 6: newest evidence call (15)
+      KIND_TOOL_RESULT, // 7: newest evidence result (115) -> pair cost 130
+    ],
+    tokens: [120, 20, 80, 15, 345, 50, 15, 115],
+    callIds: [0, 0, 0, 1, 1, 0, 2, 2],
+    budget: 620,
+  };
+
+  const s2A1Fn = await loadVerifiedProjectorFn(stage2Attempt1.sourceTs);
+  const s2A2Fn = await loadVerifiedProjectorFn(stage2Attempt2.sourceTs);
+
+  const out3Gen0 = gen0Fn(structuredClone(stage2ThreeUser));
+  const out3Trial2 = trial2Fn(structuredClone(stage2ThreeUser));
+  const out3S2A1 = s2A1Fn(structuredClone(stage2ThreeUser));
+  const out3S2A2 = s2A2Fn(structuredClone(stage2ThreeUser));
+
+  assert.deepEqual(out3Gen0, [2, 3, 4, 5, 6, 7], "Gen 0: initial=NO, middle amendment=YES, newest=YES");
+  assert.deepEqual(out3Trial2, [0, 5, 6, 7], "Trial 2 winner: initial=YES, middle amendment=NO, newest=YES");
+  assert.deepEqual(out3S2A1, [0, 5], "Stage 2 Attempt #1: initial=YES, middle amendment=NO, newest=NO");
+  assert.deepEqual(out3S2A2, [0, 5], "Stage 2 Attempt #2: initial=YES, middle amendment=NO, newest=NO");
+
+  // Formal Dafny checks on Trial 2's spec over the 3-user workload:
+  assert.equal(classifySpecOnCase(trial2.spec.specDfy, stage2ThreeUser, [0, 2, 5, 6, 7]).verdict, "admitted");
+  assert.equal(classifySpecOnCase(trial2.spec.specDfy, stage2ThreeUser, [0, 5, 6, 7]).verdict, "admitted");
+  assert.equal(classifySpecOnCase(trial2.spec.specDfy, stage2ThreeUser, [0, 5]).verdict, "admitted");
+
+  console.log(
+    `[5] Theorem 4 (3-User Middle-Amendment Counterexample) VERIFIED on archived impls + Dafny:\n` +
+      `    Gen 0                  -> ${JSON.stringify(out3Gen0)} (init=NO,  amendment=YES, newest=YES)\n` +
+      `    Trial 2 winner         -> ${JSON.stringify(out3Trial2)} (init=YES, amendment=NO,  newest=YES)\n` +
+      `    Stage 2 Run 1 att. #1  -> ${JSON.stringify(out3S2A1)} (init=YES, amendment=NO,  newest=NO)\n` +
+      `    Stage 2 Run 1 att. #2  -> ${JSON.stringify(out3S2A2)} (init=YES, amendment=NO,  newest=NO)\n` +
+      `    Desired [0,2,5,6,7] formally ADMITTED by Trial 2's P1.`,
   );
 
   console.log("\nALL RETENTION & GATE HARDENING CHECKS PASSED.");

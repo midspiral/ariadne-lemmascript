@@ -432,14 +432,36 @@ function checkSpecOnCase(
       }
     }
 
-    const specFns = Array.from(
-      new Set([...specDfy.matchAll(/\b(?:function|predicate)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((m) => m[1]!)),
-    );
-    const specFuel = Math.max(ks.length, vis.length, out.length) + 4;
-    const fuelAttrs = specFns
-      .filter((fn) => fn !== "Pointwise")
-      .map((fn) => `{:fuel NextSpec.${fn}, ${specFuel}}`)
-      .join(" ");
+    interface ParsedSpecHelper {
+      readonly kind: "function" | "predicate";
+      readonly name: string;
+      readonly params: Array<{ name: string; type: string }>;
+      readonly returnType: string;
+      readonly headerExtra: string;
+      readonly body: string;
+    }
+
+    const parsedHelpers: ParsedSpecHelper[] = [];
+    const helperRe =
+      /\b(function|predicate)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*(?::\s*([^\n{]+?))?\s*([\s\S]*?)\{/g;
+    for (const m of specDfy.matchAll(helperRe)) {
+      const hKind = m[1] as "function" | "predicate";
+      const hName = m[2]!;
+      if (hName === "Pointwise") continue;
+      const rawParams = (m[3] ?? "").trim();
+      const params = rawParams
+        ? rawParams.split(",").map((p) => {
+            const [pName, pType] = p.split(":").map((s) => s.trim());
+            return { name: pName ?? "", type: pType ?? "" };
+          })
+        : [];
+      const returnType = (m[4] ?? (hKind === "predicate" ? "bool" : "")).trim();
+      const headerExtra = (m[5] ?? "").trim();
+      // Extract rough body slice up to next top-level decl or end
+      const startIdx = (m.index ?? 0) + m[0].length;
+      const body = specDfy.slice(startIdx, Math.min(specDfy.length, startIdx + 600));
+      parsedHelpers.push({ kind: hKind, name: hName, params, returnType, headerExtra, body });
+    }
 
     const ksLit = `[${ks.join(", ")}]`;
     const tsLit = `[${ts.join(", ")}]`;
@@ -447,9 +469,133 @@ function checkSpecOnCase(
     const visLit = `[${vis.join(", ")}]`;
     const selLit = `[${out.join(", ")}]`;
 
+    // Ground indexing + slice-unfolding chains so Dafny/Z3 can evaluate concrete >8-element
+    // sequences (`ks[k]`, `ts[k]`, `vis[k]`, `vis[k..][0]`, `vis[k..][1..]`) without opacity timeouts.
+    const groundIndexAsserts: string[] = [];
+    for (let k = 0; k < ks.length; k++) {
+      groundIndexAsserts.push(`  assert ks[${k}] == ${ks[k]} && ts[${k}] == ${ts[k]};`);
+    }
+    const visSliceAsserts: string[] = [`  assert vis[0..] == vis && vis[${vis.length}..] == [];`];
+    for (let k = 0; k < vis.length; k++) {
+      visSliceAsserts.push(
+        `  assert vis[${k}] == ${vis[k]} && vis[${k}..][0] == ${vis[k]} && vis[${k}..][1..] == vis[${k + 1}..];`,
+      );
+    }
+
+    // Value-agnostic bottom-up unfolding hints for NextSpec helpers recursive over `vis` when |vis| > 8.
+    // Stepping backwards from |vis| down to 0 lets Z3 evaluate each step with default fuel=1 instead of
+    // blowing up e-graphs with `{:fuel F, 25}`.
+    const unfoldedVisHelpers = new Set<string>();
+    const bottomUpHelperHints: string[] = [];
+    const seqOutVars: string[] = [];
+    let needsPairedVisHints = false;
+
+    if (vis.length > 8) {
+      const safeRequiresOnly = (extra: string): boolean => {
+        const reqLines = extra
+          .split("\n")
+          .map((l) => l.trim())
+          .filter((l) => l.startsWith("requires "));
+        for (const req of reqLines) {
+          // Reject helpers with non-standard preconditions like `|vis| > 0`
+          if (/\|\w+\|\s*>\s*0|\b0\s*<\s*\|\w+\|/.test(req)) return false;
+          const stripped = req
+            .replace(/\brequires\b/g, "")
+            .replace(/RootObligation\.(ValidLog|ValidIndices|AreSelectedToolCallsPaired|StrictlyIncreasing)\([^)]*\)/g, "")
+            .replace(/\|[A-Za-z_]\w*\|\s*==\s*\|[A-Za-z_]\w*\|/g, "")
+            .replace(/[A-Za-z_]\w*\s*>=\s*0/g, "")
+            .replace(/&&|\s|\(|\)/g, "");
+          if (stripped.length > 0) return false;
+        }
+        return true;
+      };
+
+      // Map helper parameter names to CheckCase ground variables
+      const mapVisHelperArgs = (
+        params: Array<{ name: string; type: string }>,
+        kExpr: string,
+      ): { args: string[]; hasVis: boolean } | null => {
+        let hasVis = false;
+        const args: string[] = [];
+        for (const p of params) {
+          const n = p.name.toLowerCase();
+          if (p.type === "seq<int>" && (n === "vis" || n === "visible")) {
+            hasVis = true;
+            args.push(`vis[${kExpr}..]`);
+          } else if (p.type === "seq<int>" && (n === "kinds" || n === "ks")) {
+            args.push("ks");
+          } else if (p.type === "seq<int>" && (n === "tokens" || n === "ts")) {
+            args.push("ts");
+          } else if (p.type === "seq<int>" && (n === "callids" || n === "cs")) {
+            args.push("cs");
+          } else if (p.type === "seq<int>" && (n === "out" || n === "sel" || n === "selected")) {
+            args.push("sel");
+          } else if (p.type === "int" && n === "budget") {
+            args.push(String(input.budget));
+          } else if (p.type === "int" && (n === "leftover" || n === "rem" || n === "remaining")) {
+            if (input.budget < suffixSums[0]!) return null;
+            args.push(String(input.budget - suffixSums[0]!));
+          } else {
+            return null;
+          }
+        }
+        return hasVis ? { args, hasVis } : null;
+      };
+
+      for (let hi = 0; hi < parsedHelpers.length; hi++) {
+        const h = parsedHelpers[hi]!;
+        if (!safeRequiresOnly(h.headerExtra)) continue;
+        const testMap = mapVisHelperArgs(h.params, "0");
+        if (!testMap) continue;
+        const isRecursiveOnVis = h.body.includes(`${h.name}(`);
+        if (!isRecursiveOnVis) continue;
+
+        unfoldedVisHelpers.add(h.name);
+        // If helper mentions AreSelectedToolCallsPaired, step on chunk boundaries; otherwise step every index.
+        const usesPaired = /AreSelectedToolCallsPaired/.test(h.headerExtra);
+        if (usesPaired) needsPairedVisHints = true;
+        const stepIndices = usesPaired
+          ? [...visChunkStarts].reverse()
+          : Array.from({ length: vis.length + 1 }, (_, i) => vis.length - i);
+        for (const k of stepIndices) {
+          const mapped = mapVisHelperArgs(h.params, String(k))!;
+          bottomUpHelperHints.push(`  var h${hi}_${k} := NextSpec.${h.name}(${mapped.args.join(", ")});`);
+        }
+        if (h.kind === "function" && h.returnType === "seq<int>") {
+          seqOutVars.push(`h${hi}_0`);
+        }
+      }
+
+      // Trigger any unary-seq reduction helper (like SafeSum(tokens, idxs)) on derived seq outputs
+      for (let hi = 0; hi < parsedHelpers.length; hi++) {
+        const h = parsedHelpers[hi]!;
+        if (unfoldedVisHelpers.has(h.name) || h.kind !== "function" || !safeRequiresOnly(h.headerExtra)) continue;
+        if (
+          h.params.length === 2 &&
+          h.params[0]!.type === "seq<int>" &&
+          h.params[1]!.type === "seq<int>" &&
+          /^(tokens|ts)$/i.test(h.params[0]!.name) &&
+          !/^(kinds|ks|callids|cs|vis)$/i.test(h.params[1]!.name)
+        ) {
+          for (let si = 0; si < seqOutVars.length; si++) {
+            bottomUpHelperHints.push(`  var r${hi}_${si} := NextSpec.${h.name}(ts, ${seqOutVars[si]});`);
+          }
+        }
+      }
+    }
+
+    const defaultSpecFuel = Math.min(Math.max(ks.length, vis.length, out.length) + 4, 10);
+    const fuelAttrs = parsedHelpers
+      .filter((h) => !unfoldedVisHelpers.has(h.name))
+      .map((h) => {
+        const f = vis.length > 8 ? Math.min(defaultSpecFuel, 6) : defaultSpecFuel;
+        return `{:fuel NextSpec.${h.name}, ${f}}`;
+      })
+      .join(" ");
+
     // Helper bounds for `sel` so Z3 doesn't have to unroll 25-element `exists j :: sel[j] == x`
     const omittedVis = vis.filter((v) => !out.includes(v));
-    const omittedAsserts = omittedVis.slice(0, 6).map(
+    const omittedAsserts = omittedVis.slice(0, 8).map(
       (v) => `  assert forall j :: 0 <= j < |sel| ==> sel[j] != ${v};`,
     );
 
@@ -580,7 +726,15 @@ function checkSpecOnCase(
       `  Lemma_ConcreteValidLog();`,
       `  Lemma_ConcreteSum();`,
       ...(selValidPaired && expectAdmits ? [`  Lemma_ConcreteSelPaired();`] : []),
+      `  var ks := ${ksLit};`,
+      `  var ts := ${tsLit};`,
+      `  var cs := ${csLit};`,
+      `  var vis := ${visLit};`,
       `  var sel := ${selLit};`,
+      ...groundIndexAsserts,
+      ...visSliceAsserts,
+      ...(needsPairedVisHints ? pairSteps : []),
+      ...bottomUpHelperHints,
       ...omittedAsserts,
       `}`,
       ``,

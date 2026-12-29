@@ -241,6 +241,7 @@ interface InternalStagedRecord {
   readonly candidate: ProjectorCandidate;
   readonly fn: (input: ContextInput) => number[];
   readonly gate: GateOutcome;
+  inFlight: boolean;
   consumed: boolean;
 }
 
@@ -293,6 +294,19 @@ export class MetaChordHarness {
       createSessionStoreModule(this.sessionId),
       createProjectorModule(gen0, fn),
     ]);
+    if (!commit.ok) {
+      return {
+        ok: false,
+        gate: {
+          ok: false,
+          stage: "stale_staged",
+          durationMs: 0,
+          error: `Boot commit rejected by Chord (${commit.stage}): ${commit.reason ?? "unknown"}`,
+        },
+        activeSpecName: "unbooted",
+        activeProjectorId: "none",
+      };
+    }
     this.genEpoch++;
     this.history.push({ rev: 0, worldGen: commit.generation, candidate: gen0, fn });
     return {
@@ -354,6 +368,7 @@ export class MetaChordHarness {
       candidate: frozenCandidate,
       fn,
       gate: gate1,
+      inFlight: false,
       consumed: false,
     });
     return {
@@ -388,8 +403,8 @@ export class MetaChordHarness {
     if (!rec) {
       return rejectStale(`Unknown or forged staged revision handle "${handle.token}"`);
     }
-    if (rec.consumed) {
-      return rejectStale(`Staged revision handle "${handle.token}" was already consumed`);
+    if (rec.consumed || rec.inFlight) {
+      return rejectStale(`Staged revision handle "${handle.token}" was already consumed or is in flight`);
     }
     if (
       rec.baseEpoch !== this.genEpoch ||
@@ -404,6 +419,7 @@ export class MetaChordHarness {
       );
     }
 
+    rec.inFlight = true;
     let staleReason: string | null = null;
     try {
       const commit = await this.chord.commit(
@@ -429,8 +445,23 @@ export class MetaChordHarness {
           },
         },
       );
+      rec.inFlight = false;
       rec.consumed = true;
       this.stagedRecords.delete(handle.token);
+      if (!commit.ok) {
+        const latest = this.activeGen();
+        return {
+          ok: false,
+          gate: {
+            ok: false,
+            stage: "stale_staged",
+            durationMs: 0,
+            error: staleReason ?? commit.reason ?? `Commit rejected by Chord (${commit.stage})`,
+          },
+          activeSpecName: latest.candidate.spec.specName,
+          activeProjectorId: latest.candidate.id,
+        };
+      }
       this.genEpoch++;
       this.history.push({
         rev: this.history.length,
@@ -447,6 +478,7 @@ export class MetaChordHarness {
         sessionStoreRetained: commit.retained.includes("session-store"),
       };
     } catch (err) {
+      rec.inFlight = false;
       rec.consumed = true;
       this.stagedRecords.delete(handle.token);
       const latest = this.activeGen();
@@ -506,12 +538,15 @@ export class MetaChordHarness {
         sessionStoreRetained: true,
       };
     }
-    this.history.pop();
-    const prev = this.activeGen();
+    const prev = this.history[this.history.length - 2]!;
     const commit = await this.chord.commit([
       createSessionStoreModule(this.sessionId),
       createProjectorModule(prev.candidate, prev.fn),
     ]);
+    if (!commit.ok) {
+      throw new Error(`Host rollback rejected by Chord (${commit.stage}): ${commit.reason ?? "unknown"}`);
+    }
+    this.history.pop();
     this.genEpoch++;
     this.stagedRecords.clear();
     return {

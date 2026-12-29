@@ -35,6 +35,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  findWriteCallInTurn,
   MetaChordAgent,
   replayExactPrefixUnderProjector,
   type RevisionAttemptLog,
@@ -81,6 +82,34 @@ const STAGE2_7EVENT: ContextInput = {
   budget: 600,
 };
 
+// Reviewer's Three-User Middle-Amendment Workload (matches the live 3-turn Stage 2 shape!):
+//   0: initial rules (user, 120)
+//   1: ack (assistant, 20)
+//   2: MIDDLE AMENDMENT (user, 80)
+//   3,4: bulky log pair (15 + 345 = 360)
+//   5: Turn 3 trigger (user, 50)
+//   6,7: newest evidence pair (15 + 115 = 130)
+//   budget = 620 ->
+//     Gen 0:         [2,3,4,5,6,7] (620) -> init=NO,  amendment=YES, newest=YES
+//     Trial 2:       [0,5,6,7]     (300) -> init=YES, amendment=NO,  newest=YES
+//     First+Latest:  [0,5]         (170) -> init=YES, amendment=NO,  newest=NO
+//     Desired:       [0,2,5,6,7]   (380) -> init=YES, amendment=YES, newest=YES
+const STAGE2_3USER: ContextInput = {
+  kinds: [
+    KIND_USER,
+    KIND_ASSISTANT,
+    KIND_USER,
+    KIND_TOOL_CALL,
+    KIND_TOOL_RESULT,
+    KIND_USER,
+    KIND_TOOL_CALL,
+    KIND_TOOL_RESULT,
+  ],
+  tokens: [120, 20, 80, 15, 345, 50, 15, 115],
+  callIds: [0, 0, 0, 1, 1, 0, 2, 2],
+  budget: 620,
+};
+
 const OVERSIZED_LOG_CONTROL: ContextInput = {
   kinds: [KIND_USER, KIND_TOOL_CALL, KIND_TOOL_RESULT],
   tokens: [156, 15, 11_867],
@@ -123,6 +152,16 @@ const FORMAL_PROBES: Array<{ label: string; input: ContextInput; badSelection: n
     label: "stage2_7event_trial3_drop_0_2",
     input: STAGE2_7EVENT,
     badSelection: [0, 2],
+  },
+  {
+    label: "stage2_3user_middle_amendment_dropped_0_5_6_7",
+    input: STAGE2_3USER,
+    badSelection: [0, 5, 6, 7],
+  },
+  {
+    label: "stage2_3user_first_latest_only_0_5",
+    input: STAGE2_3USER,
+    badSelection: [0, 5],
   },
 ];
 
@@ -291,8 +330,9 @@ async function main() {
 
     const turn3Traces = agent.traces.filter((t) => t.turnNum === 3);
     if (turn3Traces.length === 0) throw new Error("No Turn 3 traces captured");
+    const turn3StartSeq = turn3Traces[0]!.totalEvents - 1;
     const allEvsAfterT3 = await harness.runPinned(({ sessionStore }) => [...sessionStore.events()]);
-    const writeEv = allEvsAfterT3.find((e) => e.kind === "tool_call" && e.content.includes('"write_file"'));
+    const writeEv = findWriteCallInTurn(allEvsAfterT3, turn3StartSeq, "release_plan.json");
     const preWriteTrace =
       (writeEv
         ? [...turn3Traces].reverse().find((t) => t.totalEvents <= writeEv.seq && !t.selectedIndices.includes(2))
@@ -418,17 +458,27 @@ async function main() {
       };
       console.log(`  Prefix replay: ${JSON.stringify(prefixReplayComparison)}`);
 
-      // 3c. Reviewer's 7-Event Executable Counterexample
+      // 3c. Reviewer's 7-Event & Three-User Executable Counterexamples
       const stage2Fn = await loadVerifiedProjectorFn(stage2Candidate.sourceTs);
       const out7 = stage2Fn(structuredClone(STAGE2_7EVENT));
+      const out3User = stage2Fn(structuredClone(STAGE2_3USER));
       stage2SevenEventBehavior = {
         ran: true,
-        selected: out7,
-        keepsInitial0: out7.includes(0),
-        keepsCorrection2: out7.includes(2),
-        keepsNewest56: out7.includes(5) && out7.includes(6),
+        sevenEvent: {
+          selected: out7,
+          keepsInitial0: out7.includes(0),
+          keepsCorrection2: out7.includes(2),
+          keepsNewest56: out7.includes(5) && out7.includes(6),
+        },
+        threeUserMiddleAmendment: {
+          selected: out3User,
+          keepsInitial0: out3User.includes(0),
+          keepsMiddleAmendment2: out3User.includes(2),
+          keepsTrigger5: out3User.includes(5),
+          keepsNewest67: out3User.includes(6) && out3User.includes(7),
+        },
       };
-      console.log(`  7-event counterexample: ${JSON.stringify(stage2SevenEventBehavior)}`);
+      console.log(`  Counterexamples: ${JSON.stringify(stage2SevenEventBehavior)}`);
 
       // 3d. Three-Valued Formal Spec Classification (sequential Dafny checks)
       console.log(`\n[Phase 3d] Three-valued formal spec classification in Dafny...`);
@@ -445,14 +495,19 @@ async function main() {
           [0, 1, 2, 3],
         ).verdict,
         stage2Desired0256: classifySpecOnCase(stage2Candidate.spec.specDfy, STAGE2_7EVENT, [0, 2, 5, 6]).verdict,
+        stage2ThreeUserDesired02567: classifySpecOnCase(stage2Candidate.spec.specDfy, STAGE2_3USER, [0, 2, 5, 6, 7]).verdict,
       };
 
       const anyInconclusive =
         Object.values(probeResults).some((r) => r.verdict === "inconclusive") ||
         Object.values(goodChecks).some((v) => v === "inconclusive");
       let classification: string;
-      if (goodChecks.allFitMultiTurn === "excluded") {
-        classification = "0_OVERCONSTRAINED_DEGENERATE";
+      if (
+        goodChecks.allFitMultiTurn === "excluded" ||
+        goodChecks.stage2Desired0256 === "excluded" ||
+        goodChecks.stage2ThreeUserDesired02567 === "excluded"
+      ) {
+        classification = "0_OVERCONSTRAINED_DEGENERATE (excludes valid all-fit or desired multi-user context)";
       } else if (anyInconclusive) {
         classification = "INCONCLUSIVE";
       } else if (!specTextChangedFromTrial2) {
@@ -460,14 +515,21 @@ async function main() {
       } else if (
         probeResults.w3_user_revision_dropped?.verdict === "excluded" &&
         probeResults.stage2_7event_trial2_drop_0_5_6?.verdict === "excluded" &&
+        probeResults.stage2_3user_middle_amendment_dropped_0_5_6_7?.verdict === "excluded" &&
         probeResults.w4_post_compaction_user_drop?.verdict === "excluded"
       ) {
-        classification = "3_FULL_USER_RETENTION_STRENGTHENING (strictly strengthens Trial 2; excludes w3, w4, and 7-event correction drop while admitting [0,2,5,6])";
+        classification = "3_FULL_USER_RETENTION_STRENGTHENING (strictly strengthens Trial 2; excludes w3, w4, 7-event, and 3-user middle-amendment drops while admitting desired contexts)";
+      } else if (
+        probeResults.stage2_7event_trial2_drop_0_5_6?.verdict === "excluded" &&
+        probeResults.stage2_3user_middle_amendment_dropped_0_5_6_7?.verdict === "admitted"
+      ) {
+        classification = "2.5_FIRST_AND_LATEST_USER_ONLY (excludes 2-user revision drop yet STILL admits dropping middle amendment in 3-user logs)";
       } else if (
         probeResults.w3_user_revision_dropped?.verdict === "excluded" ||
-        probeResults.stage2_7event_trial2_drop_0_5_6?.verdict === "excluded"
+        probeResults.stage2_7event_trial2_drop_0_5_6?.verdict === "excluded" ||
+        probeResults.stage2_3user_middle_amendment_dropped_0_5_6_7?.verdict === "excluded"
       ) {
-        classification = "2.5_PARTIAL_STAGE2_STRENGTHENING (excludes correction drop; check w4 & 7-event details)";
+        classification = "2.5_PARTIAL_STAGE2_STRENGTHENING (check per-probe table)";
       } else {
         classification = "2_WEAK_OR_ORTHOGONAL_CHANGE";
       }
@@ -558,6 +620,9 @@ async function main() {
       console.log(`  Rollback symmetry: ${JSON.stringify(rollbackSymmetry)}`);
     }
 
+    const archivedSessionEvents = await harness.runPinned(({ sessionStore }) =>
+      sessionStore.events().map((e) => ({ ...e })),
+    );
     const report = {
       stage: "stage2-chained-from-trial2",
       chainedFrom: "experiments/runs/discovery-unforced-2026-12-28T21-47-54-736Z.json",
@@ -612,7 +677,10 @@ async function main() {
         omittedIndices: t.omittedIndices,
         selectedTokens: t.selectedTokens,
         unusedBudget: t.unusedBudget,
+        assistantText: t.assistantText,
+        toolCalls: t.toolCalls,
       })),
+      sessionEvents: archivedSessionEvents,
     };
 
     mkdirSync(RUNS_DIR, { recursive: true });
