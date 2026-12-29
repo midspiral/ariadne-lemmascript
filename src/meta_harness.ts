@@ -253,10 +253,30 @@ export class MetaChordHarness {
   private readonly stagedRecords = new Map<string, InternalStagedRecord>();
   private genEpoch = 0;
   private nextStageSeq = 1;
+  private lifecycleTail: Promise<void> = Promise.resolve();
 
   constructor(options: { sessionId?: string; shadowProbes?: readonly ShadowProbe[] } = {}) {
     this.sessionId = options.sessionId ?? "session-1";
     this.shadowProbes = options.shadowProbes ?? DEFAULT_SHADOW_PROBES;
+  }
+
+  /**
+   * Serialize all generation lifecycle mutations (`boot`, `commitStaged`, `rollback`) so
+   * concurrent commits and rollbacks can never race on `history`, `genEpoch`, or `stagedRecords`
+   * (e.g., preventing concurrent `rollback()` calls from popping the permanent Gen 0 keel).
+   */
+  private async withLifecycleLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.lifecycleTail;
+    let release!: () => void;
+    this.lifecycleTail = new Promise<void>((r) => {
+      release = r;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
   }
 
   private activeGen(): VerifiedGeneration {
@@ -265,58 +285,60 @@ export class MetaChordHarness {
   }
 
   async boot(gen0: ProjectorCandidate): Promise<RevisionOutcome> {
-    if (this.history.length > 0) throw new Error("Already booted");
-    const gate1 = verifyProjectorCandidate({
-      prevSpecDfy: ROOT_SPEC.specDfy,
-      nextSpecDfy: gen0.spec.specDfy,
-      sourceTs: gen0.sourceTs,
-      proofDfy: gen0.proofDfy,
-    });
-    if (!gate1.ok) {
-      return {
-        ok: false,
-        gate: gate1,
-        activeSpecName: "unbooted",
-        activeProjectorId: "none",
-      };
-    }
-    const gate2 = await runShadowProbes(gen0.sourceTs, this.shadowProbes);
-    if (!gate2.ok) {
-      return {
-        ok: false,
-        gate: gate2,
-        activeSpecName: "unbooted",
-        activeProjectorId: "none",
-      };
-    }
-    const fn = await loadVerifiedProjectorFn(gen0.sourceTs);
-    const commit = await this.chord.commit([
-      createSessionStoreModule(this.sessionId),
-      createProjectorModule(gen0, fn),
-    ]);
-    if (!commit.ok) {
-      return {
-        ok: false,
-        gate: {
+    return this.withLifecycleLock(async () => {
+      if (this.history.length > 0) throw new Error("Already booted");
+      const gate1 = verifyProjectorCandidate({
+        prevSpecDfy: ROOT_SPEC.specDfy,
+        nextSpecDfy: gen0.spec.specDfy,
+        sourceTs: gen0.sourceTs,
+        proofDfy: gen0.proofDfy,
+      });
+      if (!gate1.ok) {
+        return {
           ok: false,
-          stage: "stale_staged",
-          durationMs: 0,
-          error: `Boot commit rejected by Chord (${commit.stage}): ${commit.reason ?? "unknown"}`,
-        },
-        activeSpecName: "unbooted",
-        activeProjectorId: "none",
+          gate: gate1,
+          activeSpecName: "unbooted",
+          activeProjectorId: "none",
+        };
+      }
+      const gate2 = await runShadowProbes(gen0.sourceTs, this.shadowProbes);
+      if (!gate2.ok) {
+        return {
+          ok: false,
+          gate: gate2,
+          activeSpecName: "unbooted",
+          activeProjectorId: "none",
+        };
+      }
+      const fn = await loadVerifiedProjectorFn(gen0.sourceTs);
+      const commit = await this.chord.commit([
+        createSessionStoreModule(this.sessionId),
+        createProjectorModule(gen0, fn),
+      ]);
+      if (!commit.ok) {
+        return {
+          ok: false,
+          gate: {
+            ok: false,
+            stage: "stale_staged",
+            durationMs: 0,
+            error: `Boot commit rejected by Chord (${commit.stage}): ${commit.reason ?? "unknown"}`,
+          },
+          activeSpecName: "unbooted",
+          activeProjectorId: "none",
+        };
+      }
+      this.genEpoch++;
+      this.history.push({ rev: 0, worldGen: commit.generation, candidate: gen0, fn });
+      return {
+        ok: true,
+        gate: gate1,
+        commit,
+        activeSpecName: gen0.spec.specName,
+        activeProjectorId: gen0.id,
+        sessionStoreRetained: false,
       };
-    }
-    this.genEpoch++;
-    this.history.push({ rev: 0, worldGen: commit.generation, candidate: gen0, fn });
-    return {
-      ok: true,
-      gate: gate1,
-      commit,
-      activeSpecName: gen0.spec.specName,
-      activeProjectorId: gen0.id,
-      sessionStoreRetained: false,
-    };
+    });
   }
 
   /**
@@ -391,64 +413,97 @@ export class MetaChordHarness {
    * undo a ratchet or bypass rollback.
    */
   async commitStaged(handle: StagedRevisionHandle): Promise<RevisionOutcome> {
-    const cur = this.activeGen();
-    const rec = this.stagedRecords.get(handle.token);
-    const rejectStale = (reason: string): RevisionOutcome => ({
-      ok: false,
-      gate: { ok: false, stage: "stale_staged", durationMs: 0, error: reason },
-      activeSpecName: cur.candidate.spec.specName,
-      activeProjectorId: cur.candidate.id,
-    });
+    return this.withLifecycleLock(async () => {
+      const cur = this.activeGen();
+      const rec = this.stagedRecords.get(handle.token);
+      const rejectStale = (reason: string): RevisionOutcome => ({
+        ok: false,
+        gate: { ok: false, stage: "stale_staged", durationMs: 0, error: reason },
+        activeSpecName: cur.candidate.spec.specName,
+        activeProjectorId: cur.candidate.id,
+      });
 
-    if (!rec) {
-      return rejectStale(`Unknown or forged staged revision handle "${handle.token}"`);
-    }
-    if (rec.consumed || rec.inFlight) {
-      return rejectStale(`Staged revision handle "${handle.token}" was already consumed or is in flight`);
-    }
-    if (
-      rec.baseEpoch !== this.genEpoch ||
-      rec.baseWorldGen !== cur.worldGen ||
-      rec.baseSpecHash !== sha256(cur.candidate.spec.specDfy)
-    ) {
-      rec.consumed = true;
-      this.stagedRecords.delete(handle.token);
-      return rejectStale(
-        `Stale staged revision: verified against epoch=${rec.baseEpoch}/worldGen=${rec.baseWorldGen}, ` +
-          `but active is epoch=${this.genEpoch}/worldGen=${cur.worldGen}`,
-      );
-    }
+      if (!rec) {
+        return rejectStale(`Unknown or forged staged revision handle "${handle.token}"`);
+      }
+      if (rec.consumed || rec.inFlight) {
+        return rejectStale(`Staged revision handle "${handle.token}" was already consumed or is in flight`);
+      }
+      if (
+        rec.baseEpoch !== this.genEpoch ||
+        rec.baseWorldGen !== cur.worldGen ||
+        rec.baseSpecHash !== sha256(cur.candidate.spec.specDfy)
+      ) {
+        rec.consumed = true;
+        this.stagedRecords.delete(handle.token);
+        return rejectStale(
+          `Stale staged revision: verified against epoch=${rec.baseEpoch}/worldGen=${rec.baseWorldGen}, ` +
+            `but active is epoch=${this.genEpoch}/worldGen=${cur.worldGen}`,
+        );
+      }
 
-    rec.inFlight = true;
-    let staleReason: string | null = null;
-    try {
-      const commit = await this.chord.commit(
-        [
-          createSessionStoreModule(this.sessionId),
-          createProjectorModule(rec.candidate, rec.fn),
-        ],
-        {
-          gate: () => {
-            const live = this.activeGen();
-            if (
-              rec.consumed ||
-              rec.baseEpoch !== this.genEpoch ||
-              rec.baseWorldGen !== live.worldGen ||
-              rec.baseSpecHash !== sha256(live.candidate.spec.specDfy)
-            ) {
-              staleReason =
-                `Stale staged revision at commit gate: verified against epoch=${rec.baseEpoch}/worldGen=${rec.baseWorldGen}, ` +
-                `active is epoch=${this.genEpoch}/worldGen=${live.worldGen}`;
-              return { ok: false, reason: staleReason };
-            }
-            return { ok: true };
+      rec.inFlight = true;
+      let staleReason: string | null = null;
+      try {
+        const commit = await this.chord.commit(
+          [
+            createSessionStoreModule(this.sessionId),
+            createProjectorModule(rec.candidate, rec.fn),
+          ],
+          {
+            gate: () => {
+              const live = this.activeGen();
+              if (
+                rec.consumed ||
+                rec.baseEpoch !== this.genEpoch ||
+                rec.baseWorldGen !== live.worldGen ||
+                rec.baseSpecHash !== sha256(live.candidate.spec.specDfy)
+              ) {
+                staleReason =
+                  `Stale staged revision at commit gate: verified against epoch=${rec.baseEpoch}/worldGen=${rec.baseWorldGen}, ` +
+                  `active is epoch=${this.genEpoch}/worldGen=${live.worldGen}`;
+                return { ok: false, reason: staleReason };
+              }
+              return { ok: true };
+            },
           },
-        },
-      );
-      rec.inFlight = false;
-      rec.consumed = true;
-      this.stagedRecords.delete(handle.token);
-      if (!commit.ok) {
+        );
+        rec.inFlight = false;
+        rec.consumed = true;
+        this.stagedRecords.delete(handle.token);
+        if (!commit.ok) {
+          const latest = this.activeGen();
+          return {
+            ok: false,
+            gate: {
+              ok: false,
+              stage: "stale_staged",
+              durationMs: 0,
+              error: staleReason ?? commit.reason ?? `Commit rejected by Chord (${commit.stage})`,
+            },
+            activeSpecName: latest.candidate.spec.specName,
+            activeProjectorId: latest.candidate.id,
+          };
+        }
+        this.genEpoch++;
+        this.history.push({
+          rev: this.history.length,
+          worldGen: commit.generation,
+          candidate: rec.candidate,
+          fn: rec.fn,
+        });
+        return {
+          ok: true,
+          gate: rec.gate,
+          commit,
+          activeSpecName: rec.candidate.spec.specName,
+          activeProjectorId: rec.candidate.id,
+          sessionStoreRetained: commit.retained.includes("session-store"),
+        };
+      } catch (err) {
+        rec.inFlight = false;
+        rec.consumed = true;
+        this.stagedRecords.delete(handle.token);
         const latest = this.activeGen();
         return {
           ok: false,
@@ -456,44 +511,13 @@ export class MetaChordHarness {
             ok: false,
             stage: "stale_staged",
             durationMs: 0,
-            error: staleReason ?? commit.reason ?? `Commit rejected by Chord (${commit.stage})`,
+            error: staleReason ?? (err instanceof Error ? err.message : String(err)),
           },
           activeSpecName: latest.candidate.spec.specName,
           activeProjectorId: latest.candidate.id,
         };
       }
-      this.genEpoch++;
-      this.history.push({
-        rev: this.history.length,
-        worldGen: commit.generation,
-        candidate: rec.candidate,
-        fn: rec.fn,
-      });
-      return {
-        ok: true,
-        gate: rec.gate,
-        commit,
-        activeSpecName: rec.candidate.spec.specName,
-        activeProjectorId: rec.candidate.id,
-        sessionStoreRetained: commit.retained.includes("session-store"),
-      };
-    } catch (err) {
-      rec.inFlight = false;
-      rec.consumed = true;
-      this.stagedRecords.delete(handle.token);
-      const latest = this.activeGen();
-      return {
-        ok: false,
-        gate: {
-          ok: false,
-          stage: "stale_staged",
-          durationMs: 0,
-          error: staleReason ?? (err instanceof Error ? err.message : String(err)),
-        },
-        activeSpecName: latest.candidate.spec.specName,
-        activeProjectorId: latest.candidate.id,
-      };
-    }
+    });
   }
 
   /**
@@ -529,32 +553,45 @@ export class MetaChordHarness {
     readonly activeProjectorId: string;
     readonly sessionStoreRetained: boolean;
   }> {
-    if (this.history.length <= 1) {
-      const keel = this.activeGen();
+    return this.withLifecycleLock(async () => {
+      if (this.history.length <= 1) {
+        const keel = this.activeGen();
+        return {
+          worldGen: this.chord.snapshot().generation,
+          activeSpecName: keel.candidate.spec.specName,
+          activeProjectorId: keel.candidate.id,
+          sessionStoreRetained: true,
+        };
+      }
+      const prev = this.history[this.history.length - 2]!;
+      const expectedDepth = this.history.length;
+      const commit = await this.chord.commit(
+        [
+          createSessionStoreModule(this.sessionId),
+          createProjectorModule(prev.candidate, prev.fn),
+        ],
+        {
+          gate: () => {
+            if (this.history.length !== expectedDepth || this.history.length <= 1) {
+              return { ok: false, reason: "Concurrent history mutation during rollback" };
+            }
+            return { ok: true };
+          },
+        },
+      );
+      if (!commit.ok) {
+        throw new Error(`Host rollback rejected by Chord (${commit.stage}): ${commit.reason ?? "unknown"}`);
+      }
+      this.history.pop();
+      this.genEpoch++;
+      this.stagedRecords.clear();
       return {
-        worldGen: this.chord.snapshot().generation,
-        activeSpecName: keel.candidate.spec.specName,
-        activeProjectorId: keel.candidate.id,
-        sessionStoreRetained: true,
+        worldGen: commit.generation,
+        activeSpecName: prev.candidate.spec.specName,
+        activeProjectorId: prev.candidate.id,
+        sessionStoreRetained: commit.retained.includes("session-store"),
       };
-    }
-    const prev = this.history[this.history.length - 2]!;
-    const commit = await this.chord.commit([
-      createSessionStoreModule(this.sessionId),
-      createProjectorModule(prev.candidate, prev.fn),
-    ]);
-    if (!commit.ok) {
-      throw new Error(`Host rollback rejected by Chord (${commit.stage}): ${commit.reason ?? "unknown"}`);
-    }
-    this.history.pop();
-    this.genEpoch++;
-    this.stagedRecords.clear();
-    return {
-      worldGen: commit.generation,
-      activeSpecName: prev.candidate.spec.specName,
-      activeProjectorId: prev.candidate.id,
-      sessionStoreRetained: commit.retained.includes("session-store"),
-    };
+    });
   }
 
   /** Run a pinned read/write step on the active immutable Chord World. */

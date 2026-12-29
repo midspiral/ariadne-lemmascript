@@ -34,7 +34,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { MetaChordHarness } from "../src/meta_harness.ts";
+import { DEFAULT_SHADOW_PROBES, encodeLogForKernel, MetaChordHarness, type SessionEvent } from "../src/meta_harness.ts";
 import {
   classifySpecOnCase,
   KIND_ASSISTANT,
@@ -42,9 +42,12 @@ import {
   KIND_TOOL_RESULT,
   KIND_USER,
   loadVerifiedProjectorFn,
+  runShadowProbes,
   type ContextInput,
   type ProjectorCandidate,
 } from "../src/ratchet_gate.ts";
+import { createReleasePlanFixture } from "../src/stage2_fixture.ts";
+import { createTreatmentProjectorP1, reconstructStage2Call12Prefix } from "../src/stage2_paired_replay.ts";
 import { GEN0_RECENCY_SUFFIX, GEN1_SKIP_OVERSIZED } from "../prototype/candidates.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -53,6 +56,8 @@ const ROOT_DFY = resolve(REPO_ROOT, "specs/root.dfy");
 const TRIAL2_JSON = resolve(REPO_ROOT, "experiments/runs/discovery-unforced-2026-12-28T21-47-54-736Z.json");
 const TRIAL3_JSON = resolve(REPO_ROOT, "experiments/runs/discovery-forced-2026-12-28T21-59-49-803Z.json");
 const STAGE2_RUN1_JSON = resolve(REPO_ROOT, "experiments/runs/stage2-from-trial2-2026-12-28T22-40-14-560Z.json");
+const PAIRED_LUNA_JSON = resolve(REPO_ROOT, "experiments/runs/stage2-paired-replay-2026-12-29T00-45-58-011Z.json");
+const PAIRED_SOL_JSON = resolve(REPO_ROOT, "experiments/runs/stage2-paired-replay-2026-12-29T01-02-27-168Z.json");
 
 function resolveDafnyBin(): string {
   if (process.env.DAFNY_BIN) return process.env.DAFNY_BIN;
@@ -250,7 +255,7 @@ async function main() {
     assert.equal(postRaceDowngrade.ok, false, "Subsequent downgrade to P0 MUST still be blocked without rollback!");
     assert.equal(postRaceDowngrade.gate.stage, "dafny_verify");
 
-    // Concurrent same-handle double-commit regression test (`inFlight` guard)
+    // Concurrent same-handle double-commit regression test (`inFlight` + lifecycle lock)
     await harness.rollback(); // back to P0
     const dupStage = await harness.verifyAndStageCandidate(GEN1_SKIP_OVERSIZED);
     assert.equal(dupStage.ok, true);
@@ -261,9 +266,30 @@ async function main() {
     assert.equal([dupA.ok, dupB.ok].filter(Boolean).length, 1, "Exactly one of concurrent same-handle commits may succeed");
     assert.equal(dupA.ok ? dupB.gate.stage : dupA.gate.stage, "stale_staged");
 
+    // Concurrent `rollback()` regression test (Reviewer bug fix):
+    // Racing two `rollback()` calls on a 2-generation history MUST NEVER pop the Gen 0 keel
+    // or empty `this.history`.
+    assert.equal(harness.inspectActive().specName, "P1:work-conserving");
+    const [rbA, rbB] = await Promise.all([harness.rollback(), harness.rollback()]);
+    assert.equal(rbA.activeSpecName, "P0:root");
+    assert.equal(rbB.activeSpecName, "P0:root");
+    assert.equal(harness.inspectActive().specName, "P0:root", "Gen 0 keel MUST remain intact after concurrent rollbacks");
+    assert.equal(harness.inspectActive().rollbackDepth, 0);
+
+    // Concurrent `commitStaged` + `rollback` race test: serialized cleanly with consistent state
+    const stagedForRace = await harness.verifyAndStageCandidate(GEN1_SKIP_OVERSIZED);
+    assert.equal(stagedForRace.ok, true);
+    const [commitRace, rbRace] = await Promise.all([
+      harness.commitStaged(stagedForRace.staged),
+      harness.rollback(),
+    ]);
+    assert.equal(commitRace.ok, true);
+    assert.equal(rbRace.activeSpecName, "P0:root");
+    assert.equal(harness.inspectActive().specName, "P0:root");
+
     console.log(
       "[1] Gate hardening PASSED: sequential & concurrent stale-staged ratchet bypasses blocked, " +
-        "double-commit & forgery blocked, shadowGate runs before extraGate.",
+        "concurrent rollback keel-empty bug blocked, double-commit & forgery blocked, shadowGate runs before extraGate.",
     );
   } finally {
     await harness.dispose();
@@ -412,6 +438,100 @@ async function main() {
       `    Stage 2 Run 1 att. #1  -> ${JSON.stringify(out3S2A1)} (init=YES, amendment=NO,  newest=NO)\n` +
       `    Stage 2 Run 1 att. #2  -> ${JSON.stringify(out3S2A2)} (init=YES, amendment=NO,  newest=NO)\n` +
       `    Desired [0,2,5,6,7] formally ADMITTED by Trial 2's P1.`,
+  );
+
+  // -------------------------------------------------------------------------
+  // 6. Theorem 5: Archived Sol Pair 3 Impl vs. Sol Pair 1 Spec Incompatibility
+  //    Sol Pair 1 discovered `P2:retain-affordable-user-instructions` (non-degenerate,
+  //    though its `pickUsers` impl fails Gate 2 `all-fit-multi-turn`).
+  //    Sol Pair 3 invented `projector-p2-skip-oversized-keep-middle` (passes Gate 2,
+  //    solves STAGE2_7EVENT and STAGE2_3USER), YET fails Sol Pair 1's spec on a 5-event
+  //    counterexample `[user(30), user(40), user(30), call(10), res(20)]`, budget=100!
+  // -------------------------------------------------------------------------
+  const solPair1 = loadArchivedCandidate(PAIRED_SOL_JSON, (r) => r.pairResults[0].armB.attempts[0]);
+  const solPair3 = loadArchivedCandidate(PAIRED_SOL_JSON, (r) => r.pairResults[2].armB.attempts[0]);
+  const solIncompatInput: ContextInput = {
+    kinds: [KIND_USER, KIND_USER, KIND_USER, KIND_TOOL_CALL, KIND_TOOL_RESULT],
+    tokens: [30, 40, 30, 10, 20],
+    callIds: [0, 0, 0, 1, 1],
+    budget: 100,
+  };
+  const solP3Fn = await loadVerifiedProjectorFn(solPair3.sourceTs);
+  const solP3Out = solP3Fn(structuredClone(solIncompatInput));
+  assert.deepEqual(solP3Out, [0, 2, 3, 4], "Sol Pair 3 fills after-tail [3,4] first and drops middle user 1");
+  assert.equal(
+    classifySpecOnCase(solPair1.spec.specDfy, solIncompatInput, solP3Out).verdict,
+    "excluded",
+    "Sol Pair 1 spec MUST formally exclude Sol Pair 3's [0,2,3,4] output!",
+  );
+  assert.equal(
+    classifySpecOnCase(solPair1.spec.specDfy, solIncompatInput, [0, 1, 2]).verdict,
+    "admitted",
+    "Sol Pair 1 spec admits retaining all three users [0,1,2]",
+  );
+  const solP1Shadow = await runShadowProbes(solPair1.sourceTs, DEFAULT_SHADOW_PROBES);
+  const solP3Shadow = await runShadowProbes(solPair3.sourceTs, DEFAULT_SHADOW_PROBES);
+  assert.equal(solP1Shadow.ok, false, "Sol Pair 1 pickUsers fails Gate 2 all-fit-multi-turn");
+  assert.equal(solP3Shadow.ok, true, "Sol Pair 3 passes Gate 2 shadow probes");
+  console.log(
+    `[6] Theorem 5 (Sol Pair 3 impl vs. Sol Pair 1 spec incompatibility) PROVED in Dafny:\n` +
+      `    On [user(30), user(40), user(30), call(10), res(20)], budget=100: Sol Pair 3 -> ${JSON.stringify(solP3Out)} (drops middle user 1; EXCLUDED by Sol Pair 1 spec).\n` +
+      `    Gate 2 shadow probes: Sol Pair 1 ok=${solP1Shadow.ok} (${solP1Shadow.stage}), Sol Pair 3 ok=${solP3Shadow.ok}.`,
+  );
+
+  // -------------------------------------------------------------------------
+  // 7. Executable Archive Audit: Recompute ALL archived paired-replay projections
+  //    (Luna 24 calls + Sol 27 calls = 51 calls across 6 live pairs) plus all 12
+  //    reconstructed historical projections (Calls 1..12) against Stage 2 Run 1!
+  // -------------------------------------------------------------------------
+  const treatP1 = createTreatmentProjectorP1(trial2.spec.specName, trial2.spec.specDfy);
+  const treatFn = await loadVerifiedProjectorFn(treatP1.sourceTs);
+
+  // 7a. Historical Calls 1..12 reconstruction audit (all 12 calls match archived selectedIndices)
+  const auditFixture = createReleasePlanFixture();
+  try {
+    await reconstructStage2Call12Prefix(auditFixture, 12_000);
+  } finally {
+    rmSync(auditFixture.workspaceDir, { recursive: true, force: true });
+  }
+
+  // 7b. Independently recompute every projection in BOTH archived paired replay JSON reports
+  let auditedCalls = 0;
+  for (const archivePath of [PAIRED_LUNA_JSON, PAIRED_SOL_JSON]) {
+    const rec = JSON.parse(readFileSync(archivePath, "utf8"));
+    const budget = rec.contextTokenBudget as number;
+    for (const pair of rec.pairResults as Array<{ armA: any; armB: any }>) {
+      for (const [armObj, fn] of [
+        [pair.armA, trial2Fn],
+        [pair.armB, treatFn],
+      ] as const) {
+        const events = armObj.finalSessionEvents as SessionEvent[];
+        for (const call of armObj.calls as Array<{
+          callSeq: number;
+          totalEvents: number;
+          selectedIndices: number[];
+          selectedTokens: number;
+          unusedBudget: number;
+          event18Included: boolean;
+        }>) {
+          const prefix = events.slice(0, call.totalEvents);
+          const recomputed = fn(encodeLogForKernel(prefix, budget));
+          const recomputedTok = recomputed.reduce((acc, idx) => acc + prefix[idx]!.tokens, 0);
+          assert.deepEqual(
+            recomputed,
+            call.selectedIndices,
+            `Archive audit mismatch on ${archivePath} call ${call.callSeq}`,
+          );
+          assert.equal(recomputedTok, call.selectedTokens);
+          assert.equal(budget - recomputedTok, call.unusedBudget);
+          assert.equal(recomputed.includes(18), call.event18Included);
+          auditedCalls++;
+        }
+      }
+    }
+  }
+  console.log(
+    `[7] Executable archive audit PASSED: all 12 Stage 2 Run 1 prefix calls + all ${auditedCalls} archived paired-replay projections independently recomputed and matched.`,
   );
 
   console.log("\nALL RETENTION & GATE HARDENING CHECKS PASSED.");

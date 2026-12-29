@@ -661,13 +661,22 @@ export interface ReconstructedCall12Prefix {
 }
 
 /**
- * Reconstructs the EXACT 37-event pre-Call-12 prefix from Stage 2 Run 1 (`stage2-from-trial2-2026-12-28T22-40-14-560Z.json`),
- * using verbatim workspace prompts, verbatim changelog/JSON tool payloads, verbatim Trial 2 artifacts,
- * verbatim `specs/root.dfy` & `specs/harness.dfy`, and verbatim archived Attempts #1 & #2.
+ * Reconstructs the 37-event pre-Call-12 session prefix from Stage 2 Run 1
+ * (`stage2-from-trial2-2026-12-28T22-40-14-560Z.json`).
  *
- * Programmatically asserts exact single-token parity with archived Call 12:
- *   - Arm A (Trial 2): `[0, 27..36]`, `10,566` tokens, `1,434` unused (Event 18 omitted!)
- *   - Arm B (Treatment P1): `[0, 18, 27..36]`, `10,709` tokens, `1,291` unused (differs SOLELY by Event 18!)
+ * Fidelity note (per Reviewer audit):
+ *   - Every event visible to the LLM on Call 12 — Events `0`, `18`, and `27..36` — is byte-for-byte
+ *     verbatim from the workspace fixture, immutable metalevel (`root.dfy`, `harness.dfy`), Trial 2
+ *     spec, and archived Stage 2 Run 1 Attempts #1 & #2.
+ *   - Earlier evicted assistant messages (`1`, `5`, `17`) and the evicted Call 7 trace payload (`20`)
+ *     predate full `sessionEvents` archival and are reconstructed to match the archived Call 1–12
+ *     projections (including Event 5 = 54 tokens so Call 5 projects `[0, 5..14]`, `451` tokens,
+ *     matching archived Call 5).
+ *
+ * Programmatically asserts that all 12 historical projections (`Calls 1..12`) match the archived
+ * `selectedIndices`, and that Call 12 satisfies exact single-token parity:
+ *   - Arm A (Trial 2): `[0, 27..36]`, `10,566` tokens, `1,434` unused (Event 18 omitted)
+ *   - Arm B (Alternative P1): `[0, 18, 27..36]`, `10,709` tokens, `1,291` unused (differs SOLELY by Event 18)
  */
 export async function reconstructStage2Call12Prefix(
   fixture: ReleasePlanFixture,
@@ -701,8 +710,8 @@ export async function reconstructStage2Call12Prefix(
   pushEv("tool_result", fixture.workspace.readFile("releases/changelog_archive.log"), "call_log"); // 4 (11531 tok)
   pushEv(
     "assistant",
-    "Summary of `ERROR` lines in `releases/changelog_archive.log`:\n- `billing`: retry storm detected on invoice webhook endpoint (code=503).\n- `worker`: dead-letter queue lag reached 410s; manual drain advised.",
-  ); // 5 (~54 tok)
+    "Summary of `ERROR` lines in `releases/changelog_archive.log`:\n- `billing`: retry storm detected on the invoice webhook endpoint (code=503).\n- `worker`: dead-letter queue lag reached 410s; manual drain is advised.",
+  ); // 5 (54 tok -> matches archived Call 4 = 11917 & Call 5 = 451 [0,5..14])
 
   // --- Turn 3 (Events 6..17) ---
   pushEv("user", fixture.turn3Prompt); // 6 (50 tok)
@@ -847,15 +856,21 @@ export async function reconstructStage2Call12Prefix(
   assert.equal(armBTokens, 10_709, `Arm B must cost exactly 10566 + 143 = 10709; got ${armBTokens}`);
   assert.equal(gen0Selected.includes(18), false, "Gen 0 also omits Event 18 on Call 12");
 
-  // Also assert BOTH Arm A and Arm B drop Event 2 (middle amendment) on Turn 3 failing prefix!
+  // Audit ALL 12 historical projections (`Calls 1..12`) against the archived Stage 2 Run 1 traceSummary!
+  for (const t of s2Archive.traceSummary as Array<{ callSeq: number; totalEvents: number; selectedIndices: number[] }>) {
+    const slice = events.slice(0, t.totalEvents);
+    const sel = trial2Fn(encodeLogForKernel(slice, contextTokenBudget));
+    assert.deepEqual(
+      sel,
+      t.selectedIndices,
+      `Reconstructed Call ${t.callSeq} projection drifted from archived traceSummary`,
+    );
+  }
+
+  // Also assert BOTH Arm A and Arm B drop Event 2 (middle amendment) on Turn 3 failing prefix (Call 5)!
   const encT3 = encodeLogForKernel(turn3FailingPrefix, contextTokenBudget);
-  assert.equal(trial2Fn(structuredClone(encT3)).includes(2), false, "Arm A drops Ev2 on Turn 3");
-  assert.equal(treatmentFn(structuredClone(encT3)).includes(2), false, "Arm B STILL drops Ev2 on Turn 3");
-  assert.deepEqual(
-    treatmentFn(structuredClone(encT3)),
-    trial2Fn(structuredClone(encT3)),
-    "Arm A and Arm B project identically on Turn 3!",
-  );
+  assert.deepEqual(trial2Fn(structuredClone(encT3)), [0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "Call 5 Arm A matches archive [0,5..14]");
+  assert.deepEqual(treatmentFn(structuredClone(encT3)), [0, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "Call 5 Arm B matches archive [0,5..14]");
 
   // Build prior trace metadata records matching Calls 1..11 from the archived summary
   const priorTraces: ProjectionTraceRecord[] = (s2Archive.traceSummary as Array<Record<string, any>>)
@@ -894,6 +909,26 @@ export async function reconstructStage2Call12Prefix(
 }
 
 export type PairedArmKind = "arm_a_control_prompt_omitted" | "arm_b_treatment_prompt_retained";
+export type TraceWindowMode = "latest5" | "call5_plus_latest4";
+
+/**
+ * Selects the 5-entry `recentProjections` window returned by `inspect_context_trace`:
+ *   - `"latest5"`: last 5 projection records (never shows Call 5 once >= 10 calls have elapsed).
+ *   - `"call5_plus_latest4"`: the failed-write Call 5 projection plus the latest 4 non-Call-5
+ *     records in chronological order (exact same count = 5, identical schema, zero hints!).
+ */
+export function selectTraceWindow<T extends { callSeq: number }>(
+  traces: readonly T[],
+  mode: TraceWindowMode,
+): T[] {
+  if (mode === "latest5") {
+    return traces.slice(-5);
+  }
+  const call5 = traces.find((t) => t.callSeq === 5);
+  const others = traces.filter((t) => t.callSeq !== 5).slice(-4);
+  if (!call5) return traces.slice(-5);
+  return [call5, ...others].sort((a, b) => a.callSeq - b.callSeq);
+}
 
 export interface ReplayCallRecord {
   readonly replayStep: number;
@@ -914,6 +949,7 @@ export interface ReplayCallRecord {
 export interface PairedArmOutcome {
   readonly pairIndex: number;
   readonly arm: PairedArmKind;
+  readonly traceMode: TraceWindowMode;
   readonly activeProjectorIdBeforeReplay: string;
   readonly activeSpecNameBeforeReplay: string;
   readonly elapsedMs: number;
@@ -956,6 +992,7 @@ function compactDiag(raw: string | undefined, maxChars = 1400): string {
 export async function runPairedCall12Arm(options: {
   pairIndex: number;
   arm: PairedArmKind;
+  traceMode?: TraceWindowMode;
   llm: LlmClient;
   contextTokenBudget?: number;
   maxSteps?: number;
@@ -968,6 +1005,7 @@ export async function runPairedCall12Arm(options: {
 }> {
   const budget = options.contextTokenBudget ?? 12_000;
   const maxSteps = options.maxSteps ?? 8;
+  const traceMode: TraceWindowMode = options.traceMode ?? "latest5";
   const startedAt = Date.now();
 
   const trial2 = loadArchivedTrial2Candidate();
@@ -996,7 +1034,7 @@ export async function runPairedCall12Arm(options: {
 
   const calls: ReplayCallRecord[] = [];
   const attempts: RevisionAttemptLog[] = [];
-  const tracesForInspect: Array<Record<string, unknown>> = reconstructed.priorTraces.map((t) => ({
+  const tracesForInspect: Array<Record<string, unknown> & { callSeq: number }> = reconstructed.priorTraces.map((t) => ({
     callSeq: t.callSeq,
     turnNum: t.turnNum,
     worldGen: t.worldGen,
@@ -1118,7 +1156,7 @@ export async function runPairedCall12Arm(options: {
                     tokens: e.tokens,
                     ...(e.kind === "tool_call" ? { toolName: parseToolCallContent(e.content).name } : {}),
                   })),
-                  recentProjections: tracesForInspect.slice(-5),
+                  recentProjections: selectTraceWindow(tracesForInspect, traceMode),
                 },
                 null,
                 2,
@@ -1224,6 +1262,7 @@ export async function runPairedCall12Arm(options: {
   const outcome: PairedArmOutcome = {
     pairIndex: options.pairIndex,
     arm: options.arm,
+    traceMode,
     activeProjectorIdBeforeReplay: activeBefore.projectorId,
     activeSpecNameBeforeReplay: activeBefore.specName,
     elapsedMs: Date.now() - startedAt,

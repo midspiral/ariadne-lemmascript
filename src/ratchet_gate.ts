@@ -586,9 +586,9 @@ function checkSpecOnCase(
 
     const defaultSpecFuel = Math.min(Math.max(ks.length, vis.length, out.length) + 4, 10);
     const fuelAttrs = parsedHelpers
-      .filter((h) => !unfoldedVisHelpers.has(h.name))
+      .filter((h) => !unfoldedVisHelpers.has(h.name) && h.body.includes(`${h.name}(`))
       .map((h) => {
-        const f = vis.length > 8 ? Math.min(defaultSpecFuel, 6) : defaultSpecFuel;
+        const f = vis.length > 8 ? Math.min(defaultSpecFuel, 5) : defaultSpecFuel;
         return `{:fuel NextSpec.${h.name}, ${f}}`;
       })
       .join(" ");
@@ -742,14 +742,14 @@ function checkSpecOnCase(
     const checkPath = join(dir, "check_case.dfy");
     writeFileSync(checkPath, checkDfy, "utf8");
 
-    const args = ["verify", "--verification-time-limit", String(options.verificationTimeLimitSec ?? 15)];
+    const args = ["verify", "--verification-time-limit", String(options.verificationTimeLimitSec ?? 25)];
     if (process.env.DAFNY_SOLVER_PATH) args.push("--solver-path", process.env.DAFNY_SOLVER_PATH);
     args.push(checkPath);
 
     const res = spawnSync(resolveDafnyBin(), args, {
       cwd: dir,
       encoding: "utf8",
-      timeout: options.timeoutMs ?? 30_000,
+      timeout: options.timeoutMs ?? 45_000,
     });
     const output = `${res.stdout ?? ""}\n${res.stderr ?? ""}`.trim();
     const timedOut =
