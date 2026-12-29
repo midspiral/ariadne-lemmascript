@@ -2,7 +2,7 @@
   "name": "metachord-lemmascript",
   "version": "0.1.0",
   "private": true,
-  "description": "Experimental reflective agent harness combining Chord live composition with Theseus specification ratcheting.",
+  "description": "MetaChord — An experiment in verified self-modification, where an agent rewrites the rules governing its own memory.",
   "license": "MIT",
   "type": "module",
   "dependencies": {

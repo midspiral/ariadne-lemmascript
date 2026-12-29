@@ -1,6 +1,10 @@
 # `metachord-lemmascript`
 
-An experimental reflective agent harness combining [`chord-lemmascript`](https://github.com/midspiral/chord-lemmascript)'s verified live composition (atomic RCU `World` generations and tied resource retention) with [`theseus-lemmascript`](https://github.com/midspiral/theseus-lemmascript)'s monotone specification ratcheting, isolated Worker shadow gate, and host-only unbrickable rollback.
+**MetaChord — An experiment in verified self-modification, where an agent rewrites the rules governing its own memory.**
+
+> *Can an agent improve its own memory without losing the ability to improve it further?*
+
+Built on [`chord-lemmascript`](https://github.com/midspiral/chord-lemmascript)'s verified live composition (atomic RCU `World` generations and tied resource retention) and [`theseus-lemmascript`](https://github.com/midspiral/theseus-lemmascript)'s monotone specification ratcheting, isolated Worker shadow gate, and host-only unbrickable rollback.
 
 MetaChord studies whether a live coding agent can diagnose forgetting caused by its own `context-projector` infrastructure, formulate strictly stronger formal obligations (`P0 -> P1 -> P2 -> P3`), and hot-swap both code and specification while keeping its live `session-store` intact. Across chained Stage 1–3 live experiments and executable Dafny audits (`Theorems 1–7`), the project separates three dimensions of reflective evolution: **(1) what the specification permits**, **(2) what the agent can verify and install**, and **(3) what information the installed implementation makes available for its next revision**.
 
