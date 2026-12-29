@@ -40,7 +40,7 @@ Conversation Log (persists across upgrades)                                 │
 selectContext(log, budget) ◄────────────── 3. Swap at turn boundary ─────┐  │
   │                                              (log stays intact)      │  │
   ▼                                                                      │  │
-Model Call ──► inspect tools ────────────────────────────────────────────┼──┘
+Model Call ──► inspect tools ────────────────────────────────────────────┼──┤
   │                                                                      │  ▲
   └──► propose_projector_revision(code, rule, proof)                     │  │
           │                                                              │  │
