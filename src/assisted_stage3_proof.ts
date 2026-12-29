@@ -5,8 +5,8 @@
  *   - In live Stage 3 Condition 3B Run #1 (`stage3-pair4-escape-2026-12-29T02-22-24-167Z.json`),
  *     `gpt-6-sol` autonomously designed `projector-p3-keep-tail-tool` under
  *     `P3:retain-affordable-tail-tool-pair` — keeping all affordable user instructions plus the
- *     latest paired `(tool_call, tool_result)` when overflowing — and failed Gate 1 with 6 missing
- *     proof lemmas (`47 verified, 6 errors`) before crossing 12,000 tokens and re-blinding itself.
+ *     final tool pair when it fits alongside those instructions. Dafny reported
+ *     `47 verified, 6 errors` on the submitted proof.
  *   - Autonomous live Stage 3 recovery remains 0/5.
  *   - This module loads the archived proposal's `sourceTs` and `specDfy` **byte-for-byte unchanged**
  *     from `stage3-pair4-escape-2026-12-29T02-22-24-167Z.json` and supplies ONLY the completed

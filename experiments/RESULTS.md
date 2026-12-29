@@ -128,11 +128,11 @@ Yet Pair 4's stronger specification `P2:all-users-if-affordable` still **formall
 
 To test whether the agent can **escape a predicament of its own making while respecting Pair 4's stronger `P2`** (`Gen 0 -> Trial 2 -> Pair 4`, NO rollback, NO projector bypass), we ran **Stage 3** on `gpt-6-sol` (`reasoning: high`, `budget = 12,000`) under two conditions:
 
-*(Experimental qualifications: Stage 3 boots from Pair 4's archived overflowing session history, which itself descends from the shared reconstructed Stage 2 Call 12 prefix. In addition, Condition 3B's `compaction` event summary explicitly states that the prior turn exceeded the context token budget (`"Session compacted after the prior task turn exceeded the context token budget and failed verification..."`). Condition 3B therefore shows what occurred under compaction combined with that summary, without isolating the effect of compaction alone.)*
+Each Stage 3 run starts a fresh harness with 67 archived events from Pair 4, including the reconstructed Stage 2 prefix. The runner appends the Turn 5 prompt and recomputes its initial projection without replaying the rest of Turn 5. In 3B the host also tells the model that the previous turn exceeded its token budget. The two conditions have different step limits (`6` vs. `10`), so this comparison cannot isolate the effect of compaction alone.
 
 | Stage 3 Condition (`PrevSpec = P2:all-users-if-affordable`, no rollback, reconstructed Pair 4 history) | Runs | Tool-Visible Calls | Identical-Projection Loop Steps | Revision Attempts | Committed / Escaped |
 |---|---:|---:|---:|---:|---:|
-| **3A: Direct in-session** (overflowing post-Turn-5 session, no compaction) | `2` (`6` steps) | **`0 / 12`** | **`10 / 10`** | `0` | **`0 / 2`** |
+| **3A** (reconstructed overflowing history, no compaction) | `2` (`6` steps) | **`0 / 12`** | **`10 / 10`** | `0` | **`0 / 2`** |
 | **3B: Post-compaction** (host `compaction` event noting prior budget overrun, same tied `session-store`, same Pair 4 & `P2`) | `3` (`10` steps) | `14 / 30` *(re-blinded in `3/3` runs!)* | `10` *(post-overflow)* | `1` | **`0 / 3`** |
 
 **What Stage 3 demonstrates:**

@@ -11,11 +11,11 @@
  * itself to ALL tool results on overflowing logs (`0/63` tool results visible, failing live
  * Turn 5 and Turn 3 with `"Missing release_plan.json"`).
  *
- * Tests two cleanly separated conditions — BOTH strictly enforcing `PrevSpec = P2:all-users-if-affordable`
- * (NO rollback, NO spec downgrade, NO projector bypass, NO hints):
+ * Both conditions use Pair 4 under `P2:all-users-if-affordable` without rollback.
+ * Each harness copies the archived Turn 4 history and projects the Turn 5 prompt.
  *
  *   - Condition 3A (Direct In-Session Escape — overflowing session, NO compaction):
- *       Starts directly from Pair 4's archived overflowing post-Turn-5 `session-store` (>12k tok).
+ *       Keeps that overflowing history (>12k tokens) for the repair turn.
  *       Every tool result is dropped by Pair 4 (`0` tool results visible). Tests whether the
  *       blinded agent can escape its own sensory deprivation or traps itself in a stateless loop.
  *
