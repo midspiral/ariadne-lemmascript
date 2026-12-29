@@ -43,6 +43,7 @@ import {
   KIND_USER,
   loadVerifiedProjectorFn,
   runShadowProbes,
+  verifyProjectorCandidate,
   type ContextInput,
   type ProjectorCandidate,
 } from "../src/ratchet_gate.ts";
@@ -147,6 +148,8 @@ lemma Theorem_Trial2_OversizedLogOnlyZero(
   }
 }
 
+// Any strengthening P2 satisfying (forall valid inputs, out :: P2(...) ==> Trial2Spec.Pointwise(...))
+// inherits the exact same out == [0] restriction on every oversized log [user(u), call(c), res(r)].
 lemma Corollary_InheritedRestriction(
   P2: (seq<int>, seq<int>, seq<int>, int, seq<int>) -> bool,
   u: int, c: int, r: int, callId: int, budget: int, out: seq<int>
@@ -154,8 +157,9 @@ lemma Corollary_InheritedRestriction(
   requires 0 <= u && 0 <= c && 0 <= r && callId > 0 && budget >= 0
   requires u <= budget && c + r <= budget && u + c + r > budget
   requires RootObligation.ValidLog([1, 4, 5], [u, c, r], [0, callId, callId])
-  requires P2([1, 4, 5], [u, c, r], [0, callId, callId], budget, out) ==>
-           Trial2Spec.Pointwise([1, 4, 5], [u, c, r], [0, callId, callId], budget, out)
+  requires forall ks, ts, cs, b, o ::
+    RootObligation.ValidLog(ks, ts, cs) && b >= 0 && P2(ks, ts, cs, b, o) ==>
+    Trial2Spec.Pointwise(ks, ts, cs, b, o)
   requires P2([1, 4, 5], [u, c, r], [0, callId, callId], budget, out)
   ensures out == [0]
 {
@@ -275,17 +279,27 @@ async function main() {
     assert.equal(rbB.activeSpecName, "P0:root");
     assert.equal(harness.inspectActive().specName, "P0:root", "Gen 0 keel MUST remain intact after concurrent rollbacks");
     assert.equal(harness.inspectActive().rollbackDepth, 0);
+    // Stale worldGen metadata regression check (Reviewer fix):
+    // After rollback, active history's worldGen MUST equal the new rollback Chord generation (NOT stale Gen 1).
+    const postRbSnap = harness.inspectActive();
+    assert.equal(postRbSnap.worldGen, rbA.worldGen, "inspectActive().worldGen must match rollback commit generation");
+    const stagedAfterRb = await harness.verifyAndStageCandidate(GEN1_SKIP_OVERSIZED);
+    assert.equal(stagedAfterRb.ok, true);
+    assert.equal(
+      stagedAfterRb.staged.baseWorldGen,
+      postRbSnap.worldGen,
+      "Staged handle baseWorldGen must reflect post-rollback Chord worldGen (not stale pre-rollback worldGen)",
+    );
 
     // Concurrent `commitStaged` + `rollback` race test: serialized cleanly with consistent state
-    const stagedForRace = await harness.verifyAndStageCandidate(GEN1_SKIP_OVERSIZED);
-    assert.equal(stagedForRace.ok, true);
     const [commitRace, rbRace] = await Promise.all([
-      harness.commitStaged(stagedForRace.staged),
+      harness.commitStaged(stagedAfterRb.staged),
       harness.rollback(),
     ]);
     assert.equal(commitRace.ok, true);
     assert.equal(rbRace.activeSpecName, "P0:root");
     assert.equal(harness.inspectActive().specName, "P0:root");
+    assert.equal(harness.inspectActive().worldGen, rbRace.worldGen);
 
     console.log(
       "[1] Gate hardening PASSED: sequential & concurrent stale-staged ratchet bypasses blocked, " +
@@ -479,18 +493,45 @@ async function main() {
       `    Gate 2 shadow probes: Sol Pair 1 ok=${solP1Shadow.ok} (${solP1Shadow.stage}), Sol Pair 3 ok=${solP3Shadow.ok}.`,
   );
 
-  // -------------------------------------------------------------------------
-  // 7. Executable Archive Audit: Recompute ALL archived paired-replay projections
-  //    (Luna 24 calls + Sol 27 calls = 51 calls across 6 live pairs) plus all 12
-  //    reconstructed historical projections (Calls 1..12) against Stage 2 Run 1!
-  // -------------------------------------------------------------------------
+  // 6b. Human-assisted Sol Pair 3 proof reproduction (separate provenance: fuel-0 on ProveSatisfiesNext,
+  //     zero impl/spec/proof-body changes) + Non-Monotonic Memory Budget Boundary (`12,000`/`12,001` vs `12,002`):
+  //     Giving the agent 1 more token of budget (`12,001 -> 12,002`) allows the bulky changelog `(3,4)`
+  //     to fit and DISPLACE the middle amendment `Event 2`!
+  const assistedSolP3Proof = solPair3.proofDfy.replace(
+    "lemma ProveSatisfiesNext(",
+    "lemma {:fuel selectRecencySuffix, 0} {:fuel lastUserPosInVis, 0} {:fuel visibleFrom, 0} {:fuel lastCompactionIdx, 0} ProveSatisfiesNext(",
+  );
+  const assistedGate1 = verifyProjectorCandidate({
+    prevSpecDfy: trial2.spec.specDfy,
+    nextSpecDfy: solPair3.spec.specDfy,
+    sourceTs: solPair3.sourceTs,
+    proofDfy: assistedSolP3Proof,
+  });
+  assert.equal(assistedGate1.ok, true, `Human-assisted fuel-0 Sol Pair 3 proof should verify: ${assistedGate1.error}`);
+
+  // 7. Executable Archive Audit + Calibrated Call 5 Non-Monotonic Budget Boundary
   const treatP1 = createTreatmentProjectorP1(trial2.spec.specName, trial2.spec.specDfy);
   const treatFn = await loadVerifiedProjectorFn(treatP1.sourceTs);
 
-  // 7a. Historical Calls 1..12 reconstruction audit (all 12 calls match archived selectedIndices)
+  // 7a. Historical Calls 1..12 reconstruction audit + calibrated Sol Pair 3 budget boundary
   const auditFixture = createReleasePlanFixture();
   try {
-    await reconstructStage2Call12Prefix(auditFixture, 12_000);
+    const recon = await reconstructStage2Call12Prefix(auditFixture, 12_000);
+    const out12000 = solP3Fn(encodeLogForKernel(recon.turn3FailingPrefix, 12_000));
+    const out12001 = solP3Fn(encodeLogForKernel(recon.turn3FailingPrefix, 12_001));
+    const out12002 = solP3Fn(encodeLogForKernel(recon.turn3FailingPrefix, 12_002));
+    assert.equal(out12000.includes(2), true, "At 12,000 Sol Pair 3 keeps middle amendment Ev 2");
+    assert.equal(out12000.includes(3) || out12000.includes(4), false, "At 12,000 Sol Pair 3 drops bulky changelog");
+    assert.equal(out12001.includes(2), true, "At 12,001 Sol Pair 3 keeps middle amendment Ev 2");
+    assert.equal(out12001.includes(3) || out12001.includes(4), false, "At 12,001 Sol Pair 3 drops bulky changelog");
+    assert.equal(out12002.includes(2), false, "At 12,002 (+1 tok!) Sol Pair 3 DROPS middle amendment Ev 2!");
+    assert.equal(out12002.includes(3) && out12002.includes(4), true, "At 12,002 bulky changelog displaces Ev 2!");
+    console.log(
+      `[6b] Assisted Sol Pair 3 proof verified (${assistedGate1.durationMs}ms, human-assisted fuel-0) & Non-Monotonic Budget Boundary VERIFIED:\n` +
+        `     budget=12000 -> Ev2=RETAINED, changelog=DROPPED\n` +
+        `     budget=12001 -> Ev2=RETAINED, changelog=DROPPED\n` +
+        `     budget=12002 -> Ev2=DROPPED,  changelog=RETAINED (more memory causes forgetting!)`,
+    );
   } finally {
     rmSync(auditFixture.workspaceDir, { recursive: true, force: true });
   }

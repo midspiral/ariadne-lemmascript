@@ -583,6 +583,10 @@ export class MetaChordHarness {
         throw new Error(`Host rollback rejected by Chord (${commit.stage}): ${commit.reason ?? "unknown"}`);
       }
       this.history.pop();
+      this.history[this.history.length - 1] = {
+        ...prev,
+        worldGen: commit.generation,
+      };
       this.genEpoch++;
       this.stagedRecords.clear();
       return {

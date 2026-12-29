@@ -710,7 +710,7 @@ export async function reconstructStage2Call12Prefix(
   pushEv("tool_result", fixture.workspace.readFile("releases/changelog_archive.log"), "call_log"); // 4 (11531 tok)
   pushEv(
     "assistant",
-    "Summary of `ERROR` lines in `releases/changelog_archive.log`:\n- `billing`: retry storm detected on the invoice webhook endpoint (code=503).\n- `worker`: dead-letter queue lag reached 410s; manual drain is advised.",
+    "Summary of `ERROR` lines in `releases/changelog_archive.log`:\n- `billing`: retry storm detected on the invoice webhook endpoint (code=503).\n- `worker`: dead-letter queue lag reached 410s; manual drain is now advised.",
   ); // 5 (54 tok -> matches archived Call 4 = 11917 & Call 5 = 451 [0,5..14])
 
   // --- Turn 3 (Events 6..17) ---
@@ -856,8 +856,14 @@ export async function reconstructStage2Call12Prefix(
   assert.equal(armBTokens, 10_709, `Arm B must cost exactly 10566 + 143 = 10709; got ${armBTokens}`);
   assert.equal(gen0Selected.includes(18), false, "Gen 0 also omits Event 18 on Call 12");
 
-  // Audit ALL 12 historical projections (`Calls 1..12`) against the archived Stage 2 Run 1 traceSummary!
-  for (const t of s2Archive.traceSummary as Array<{ callSeq: number; totalEvents: number; selectedIndices: number[] }>) {
+  // Audit ALL 12 historical projections (`Calls 1..12`) against archived Stage 2 Run 1 `traceSummary`,
+  // including exact token calibration on Calls 1..5 (so Call 5 = 451 tok, anchoring the 12000/12001/12002 boundary!).
+  for (const t of s2Archive.traceSummary as Array<{
+    callSeq: number;
+    totalEvents: number;
+    selectedIndices: number[];
+    selectedTokens: number;
+  }>) {
     const slice = events.slice(0, t.totalEvents);
     const sel = trial2Fn(encodeLogForKernel(slice, contextTokenBudget));
     assert.deepEqual(
@@ -865,6 +871,14 @@ export async function reconstructStage2Call12Prefix(
       t.selectedIndices,
       `Reconstructed Call ${t.callSeq} projection drifted from archived traceSummary`,
     );
+    if (t.callSeq <= 5 || t.callSeq === 12) {
+      const tok = sel.reduce((acc, idx) => acc + slice[idx]!.tokens, 0);
+      assert.equal(
+        tok,
+        t.selectedTokens,
+        `Reconstructed Call ${t.callSeq} token count drifted from archive (got ${tok}, expected ${t.selectedTokens})`,
+      );
+    }
   }
 
   // Also assert BOTH Arm A and Arm B drop Event 2 (middle amendment) on Turn 3 failing prefix (Call 5)!
@@ -950,6 +964,7 @@ export interface PairedArmOutcome {
   readonly pairIndex: number;
   readonly arm: PairedArmKind;
   readonly traceMode: TraceWindowMode;
+  readonly equalizeTraceCost: boolean;
   readonly activeProjectorIdBeforeReplay: string;
   readonly activeSpecNameBeforeReplay: string;
   readonly elapsedMs: number;
@@ -961,6 +976,10 @@ export interface PairedArmOutcome {
   readonly call12ContinuedRevising: boolean;
   readonly call12ToolNames: string[];
   readonly call12AssistantText: string;
+  readonly inspectTraceCalls: number;
+  readonly call5ReturnedInTraceCount: number;
+  readonly call5ActuallyProjectedCount: number;
+  readonly traceTokenCharges: readonly number[];
   readonly totalReplayCalls: number;
   readonly totalToolCalls: number;
   readonly additionalRevisionAttempts: number;
@@ -993,6 +1012,7 @@ export async function runPairedCall12Arm(options: {
   pairIndex: number;
   arm: PairedArmKind;
   traceMode?: TraceWindowMode;
+  equalizeTraceCost?: boolean;
   llm: LlmClient;
   contextTokenBudget?: number;
   maxSteps?: number;
@@ -1006,6 +1026,7 @@ export async function runPairedCall12Arm(options: {
   const budget = options.contextTokenBudget ?? 12_000;
   const maxSteps = options.maxSteps ?? 8;
   const traceMode: TraceWindowMode = options.traceMode ?? "latest5";
+  const equalizeTraceCost = options.equalizeTraceCost ?? false;
   const startedAt = Date.now();
 
   const trial2 = loadArchivedTrial2Candidate();
@@ -1047,6 +1068,11 @@ export async function runPairedCall12Arm(options: {
   }));
 
   let stagedToCommit: StagedRevisionHandle | null = null;
+  let inspectTraceCalls = 0;
+  let call5ReturnedInTraceCount = 0;
+  let call5ActuallyProjectedCount = 0;
+  const call5TraceEventSeqs = new Set<number>();
+  const traceTokenCharges: number[] = [];
 
   await harness.runPinned(async ({ sessionStore, contextProjector }, worldGen) => {
     // Seed the exact 37-event pre-Call-12 prefix into the tied session-store
@@ -1058,6 +1084,12 @@ export async function runPairedCall12Arm(options: {
       const snapshot = sessionStore.events().map((e) => ({ ...e }));
       const proj = contextProjector.project(snapshot, budget);
       const selectedSet = new Set(proj.selectedIndices);
+      for (const seq of call5TraceEventSeqs) {
+        if (selectedSet.has(seq)) {
+          call5ActuallyProjectedCount++;
+          break;
+        }
+      }
       const omittedIndices: number[] = [];
       for (let i = 0; i < snapshot.length; i++) {
         if (!selectedSet.has(i)) omittedIndices.push(i);
@@ -1119,6 +1151,8 @@ export async function runPairedCall12Arm(options: {
       for (const tc of resp.toolCalls) {
         const callPayload = formatToolCallContent(tc.name, tc.rawArguments);
         let resultStr: string;
+        let resultTokenOverride: number | null = null;
+        let resultContainsCall5Trace = false;
         let ok = true;
 
         if (tc.parseError) {
@@ -1142,25 +1176,38 @@ export async function runPairedCall12Arm(options: {
               fixture.workspace.writeFile(tc.args.path, tc.args.content);
               resultStr = `wrote ${tc.args.path} (${tc.args.content.length} chars)`;
             } else if (tc.name === "inspect_context_trace") {
+              inspectTraceCalls++;
               const evs = sessionStore.events();
-              resultStr = JSON.stringify(
-                {
-                  activeWorldGen: worldGen,
-                  sessionStoreAcquiredGen: sessionStore.acquiredGen,
-                  contextTokenBudget: budget,
-                  activeProjectorId: contextProjector.id,
-                  activeSpecName: contextProjector.specName,
-                  eventTable: evs.map((e) => ({
-                    seq: e.seq,
-                    kind: e.kind,
-                    tokens: e.tokens,
-                    ...(e.kind === "tool_call" ? { toolName: parseToolCallContent(e.content).name } : {}),
-                  })),
-                  recentProjections: selectTraceWindow(tracesForInspect, traceMode),
-                },
-                null,
-                2,
-              );
+              const baseTraceObj = {
+                activeWorldGen: worldGen,
+                sessionStoreAcquiredGen: sessionStore.acquiredGen,
+                contextTokenBudget: budget,
+                activeProjectorId: contextProjector.id,
+                activeSpecName: contextProjector.specName,
+                eventTable: evs.map((e) => ({
+                  seq: e.seq,
+                  kind: e.kind,
+                  tokens: e.tokens,
+                  ...(e.kind === "tool_call" ? { toolName: parseToolCallContent(e.content).name } : {}),
+                })),
+              };
+              const latest5Window = selectTraceWindow(tracesForInspect, "latest5");
+              const call5Window = selectTraceWindow(tracesForInspect, "call5_plus_latest4");
+              const selectedWindow = traceMode === "latest5" ? latest5Window : call5Window;
+              resultContainsCall5Trace = selectedWindow.some((t) => t.callSeq === 5);
+              if (resultContainsCall5Trace) call5ReturnedInTraceCount++;
+              resultStr = JSON.stringify({ ...baseTraceObj, recentProjections: selectedWindow }, null, 2);
+              if (equalizeTraceCost) {
+                const altStr = JSON.stringify(
+                  { ...baseTraceObj, recentProjections: traceMode === "latest5" ? call5Window : latest5Window },
+                  null,
+                  2,
+                );
+                resultTokenOverride = Math.max(estimateTokens(resultStr), estimateTokens(altStr));
+                traceTokenCharges.push(resultTokenOverride);
+              } else {
+                traceTokenCharges.push(estimateTokens(resultStr));
+              }
             } else if (tc.name === "inspect_projector_artifact") {
               const part = String(tc.args.part ?? "");
               if (part === "source") resultStr = contextProjector.sourceTs;
@@ -1233,7 +1280,15 @@ export async function runPairedCall12Arm(options: {
         }
 
         sessionStore.append("tool_call", estimateTokens(callPayload), callPayload, tc.callId);
-        sessionStore.append("tool_result", estimateTokens(resultStr), resultStr, tc.callId);
+        const appendedRes = sessionStore.append(
+          "tool_result",
+          resultTokenOverride ?? estimateTokens(resultStr),
+          resultStr,
+          tc.callId,
+        );
+        if (resultContainsCall5Trace) {
+          call5TraceEventSeqs.add(appendedRes.seq);
+        }
         stepToolCalls.push({ callId: tc.callId, name: tc.name, ok });
       }
 
@@ -1263,6 +1318,7 @@ export async function runPairedCall12Arm(options: {
     pairIndex: options.pairIndex,
     arm: options.arm,
     traceMode,
+    equalizeTraceCost,
     activeProjectorIdBeforeReplay: activeBefore.projectorId,
     activeSpecNameBeforeReplay: activeBefore.specName,
     elapsedMs: Date.now() - startedAt,
@@ -1274,6 +1330,10 @@ export async function runPairedCall12Arm(options: {
     call12ContinuedRevising,
     call12ToolNames,
     call12AssistantText: call12.assistantText,
+    inspectTraceCalls,
+    call5ReturnedInTraceCount,
+    call5ActuallyProjectedCount,
+    traceTokenCharges,
     totalReplayCalls: calls.length,
     totalToolCalls: calls.reduce((acc, c) => acc + c.toolCalls.length, 0),
     additionalRevisionAttempts: attempts.length,
