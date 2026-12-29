@@ -63,6 +63,7 @@ import {
   type TraceWindowMode,
 } from "../src/stage2_paired_replay.ts";
 import { estimateTokens } from "../src/workspace.ts";
+import { GEN0_RECENCY_SUFFIX } from "../prototype/candidates.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "..");
@@ -409,12 +410,14 @@ async function evaluateCommittedArm(options: {
   const t5Step1 = agent.traces[0];
 
   // 2. Exact Turn 3 prefix replay at budget=12,000 AND at budget=12,002 (budget boundary!)
+  const trial2 = loadArchivedTrial2Candidate();
   const replayAt = async (b: number) => {
     const ws = createReleasePlanFixture();
     try {
       const rep = await replayExactPrefixUnderProjector({
         prefixEvents: armRun.reconstructed.turn3FailingPrefix,
         projectorCandidate: cand,
+        ancestorChain: [GEN0_RECENCY_SUFFIX, trial2],
         workspace: ws.workspace,
         llm,
         contextTokenBudget: b,

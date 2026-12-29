@@ -19,12 +19,14 @@
  *        - `budget = 120`, `out = [0]`: Allowed by Trial 2, Forbidden by Trial 3 Attempt #2.
  *   4. Theorem 3 (Stage 2 Seven-Event Counterexample — executable + Dafny proofs):
  *      Runs Gen 0, archived Trial 2 winner, and archived Trial 3 Attempt #2 on a 7-event
- *      workload `[initReq, ack, correction, bulkyPair, newestPair]`:
- *        - Gen 0: keeps correction + newest evidence (drops initial request)
- *        - Trial 2 winner: DROPS correction, keeps initial + newest evidence
- *        - Trial 3 Attempt #2: keeps initial + correction, DROPS newest evidence
- *      Proves in Dafny that `[0, 2, 5, 6]` (initial + correction + newest evidence) is
- *      admitted by BOTH Trial 2's and Trial 3 Attempt #2's archived specifications.
+ *      workload `[initReq, ack, correction, bulkyPair, newestPair]`.
+ *   5. Theorem 4 (Three-User Middle-Amendment Counterexample — executable + Dafny proofs).
+ *   6. Theorem 5 (Sol Pair 3 Impl vs. Sol Pair 1 Spec Incompatibility + Non-Monotonic Budget Boundary).
+ *   7. Executable archive audit across all 12 Stage 2 prefix calls + 51 paired-replay projections.
+ *   8. Theorem 6 (63-Snapshot Counterfactual Winner Audit + Pair 4 Formal Escapability in Dafny).
+ *   9. Theorem 7 (Human-Assisted Stage 3 Proof Completion — byte-identical TS/spec, Chord 90-event
+ *      installation, ancestry replay fix regression, and counterfactual audit: 14/37->37/37,
+ *      0/58->58/58, 0/10->0/10 parallel-batch diagnostic trace loss).
  */
 
 import assert from "node:assert/strict";
@@ -34,6 +36,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { replayExactPrefixUnderProjector } from "../src/agent_harness.ts";
+import { loadAssistedStage3Candidate } from "../src/assisted_stage3_proof.ts";
+import { createScriptedLlmClient, parseToolCallContent } from "../src/llm.ts";
 import { DEFAULT_SHADOW_PROBES, encodeLogForKernel, MetaChordHarness, type SessionEvent } from "../src/meta_harness.ts";
 import {
   classifySpecOnCase,
@@ -42,6 +47,7 @@ import {
   KIND_TOOL_RESULT,
   KIND_USER,
   loadVerifiedProjectorFn,
+  ROOT_SPEC,
   runShadowProbes,
   verifyProjectorCandidate,
   type ContextInput,
@@ -515,9 +521,11 @@ async function main() {
   const treatFn = await loadVerifiedProjectorFn(treatP1.sourceTs);
 
   // 7a. Historical Calls 1..12 reconstruction audit + calibrated Sol Pair 3 budget boundary
+  let calibratedTurn3Prefix: readonly SessionEvent[] = [];
   const auditFixture = createReleasePlanFixture();
   try {
     const recon = await reconstructStage2Call12Prefix(auditFixture, 12_000);
+    calibratedTurn3Prefix = recon.turn3FailingPrefix;
     const out12000 = solP3Fn(encodeLogForKernel(recon.turn3FailingPrefix, 12_000));
     const out12001 = solP3Fn(encodeLogForKernel(recon.turn3FailingPrefix, 12_001));
     const out12002 = solP3Fn(encodeLogForKernel(recon.turn3FailingPrefix, 12_002));
@@ -693,6 +701,226 @@ async function main() {
       `    Pair 3 win  -> amend=44/63, repair=58/63, latestTool=63/63, allUsers+latest=44/58\n` +
       `    Pair 4 win  -> amend=63/63, repair=63/63, latestTool=0/63,  allUsers+latest=0/58\n` +
       `    6-event overflow: Pair 4 impl -> [0,1]; Pair 4 P2 spec formally ADMITS [0,1,4,5]!`,
+  );
+
+  // -------------------------------------------------------------------------
+  // 9. Theorem 7 (Human-Assisted Stage 3 Proof Completion — Strict Separate Provenance):
+  //    - Keeps archived `projector-p3-keep-tail-tool` `sourceTs` & `specDfy` byte-for-byte unchanged.
+  //    - Verifies Gate 1 (default seed 0) + Gate 2, installs on Chord retaining all 90 events.
+  //    - Verifies replay ancestry fix (`ancestorChain`) vs direct ROOT_SPEC failure.
+  //    - Runs executable counterfactual audit comparing Pair 4 vs Assisted P3:
+  //        * Stage 3 follow-up calls receiving tool feedback: 14/37 -> 37/37
+  //        * Stage 2 affordable snapshots (all users + latest pair): 0/58 -> 58/58
+  //        * Direct 3A diagnostic traces retained: 0/10 -> 0/10 (parallel batch drops trace!)
+  // -------------------------------------------------------------------------
+  const { candidate: assistedP3, archivedAttempt: archivedStage3Attempt, stage3Archive } =
+    loadAssistedStage3Candidate();
+  assert.equal(assistedP3.sourceTs, archivedStage3Attempt.sourceTs, "Assisted P3 MUST keep sourceTs byte-identical");
+  assert.equal(assistedP3.spec.specDfy, archivedStage3Attempt.specDfy, "Assisted P3 MUST keep specDfy byte-identical");
+
+  // Gate 1 (against Pair 4 P2, default Z3 seed 0) & Gate 2
+  const p3Gate1 = verifyProjectorCandidate({
+    prevSpecDfy: pair4Winner.spec.specDfy,
+    nextSpecDfy: assistedP3.spec.specDfy,
+    sourceTs: assistedP3.sourceTs,
+    proofDfy: assistedP3.proofDfy,
+  });
+  assert.equal(p3Gate1.ok, true, `Assisted P3 must pass Gate 1 against Pair 4 P2: ${p3Gate1.error}`);
+  const p3Gate2 = await runShadowProbes(assistedP3.sourceTs, DEFAULT_SHADOW_PROBES);
+  assert.equal(p3Gate2.ok, true, `Assisted P3 must pass Gate 2: ${p3Gate2.error}`);
+
+  // Strict strengthening: locks out Pair 4, Trial 2, and Gen 0; excludes users-only [0,1] on ex6Escape
+  assert.equal(
+    verifyProjectorCandidate(
+      {
+        prevSpecDfy: assistedP3.spec.specDfy,
+        nextSpecDfy: pair4Winner.spec.specDfy,
+        sourceTs: pair4Winner.sourceTs,
+        proofDfy: pair4Winner.proofDfy,
+      },
+      { randomSeed: 1 },
+    ).ok,
+    false,
+    "Assisted P3 spec MUST lock out Pair 4's blind users-only fallback!",
+  );
+  assert.equal(classifySpecOnCase(assistedP3.spec.specDfy, ex6Escape, [0, 1]).verdict, "excluded");
+  assert.equal(classifySpecOnCase(assistedP3.spec.specDfy, ex6Escape, [0, 1, 4, 5]).verdict, "admitted");
+  assert.equal(
+    classifySpecOnCase(
+      assistedP3.spec.specDfy,
+      {
+        kinds: [KIND_USER, KIND_TOOL_CALL, KIND_TOOL_RESULT],
+        tokens: [156, 15, 11_867],
+        callIds: [0, 1, 1],
+        budget: 12_000,
+      },
+      [1, 2],
+    ).verdict,
+    "excluded",
+    "Assisted P3 MUST inherit Theorem 1 oversized-log exclusion",
+  );
+
+  // Executable checks on ex6Escape, Stage 2 workloads, and calibrated budget boundary (12000..12002)
+  const assistedP3Fn = await loadVerifiedProjectorFn(assistedP3.sourceTs);
+  assert.deepEqual(assistedP3Fn(structuredClone(ex6Escape)), [0, 1, 4, 5]);
+  assert.deepEqual(assistedP3Fn(structuredClone(stage2Workload)), [0, 2, 5, 6]);
+  assert.deepEqual(assistedP3Fn(structuredClone(stage2ThreeUser)), [0, 2, 5, 6, 7]);
+  for (const b of [12_000, 12_001, 12_002]) {
+    const sel = assistedP3Fn(encodeLogForKernel(calibratedTurn3Prefix, b));
+    assert.equal(sel.includes(0) && sel.includes(2) && sel.includes(6) && sel.includes(13) && sel.includes(14), true,
+      `Assisted P3 must retain all users + latest tool pair across budget boundary ${b}, got ${JSON.stringify(sel)}`);
+  }
+
+  // Live Chord installation onto Gen 0 -> Trial 2 -> Pair 4 retaining all 90 session events
+  const installHarness = new MetaChordHarness({ sessionId: "assisted-p3-90-events" });
+  try {
+    assert.equal((await installHarness.boot(GEN0_RECENCY_SUFFIX)).ok, true);
+    assert.equal((await installHarness.proposeRevision(trial2)).ok, true);
+    assert.equal((await installHarness.proposeRevision(pair4Winner, { randomSeed: 1 })).ok, true);
+    const prefix90 = (stage3Archive.runs[2].outcome.finalSessionEvents as SessionEvent[]).slice(0, 90);
+    await installHarness.runPinned(({ sessionStore }) => {
+      for (const ev of prefix90) sessionStore.append(ev.kind, ev.tokens, ev.content, ev.toolCallId);
+    });
+    const projBefore = await installHarness.runPinned(({ sessionStore, contextProjector }) =>
+      contextProjector.project(sessionStore.events(), 12_000),
+    );
+    assert.deepEqual(projBefore.selectedIndices, [69], "Pair 4 blinded all tools on 90-event Step-7 log");
+    const rInstall = await installHarness.proposeRevision(assistedP3);
+    assert.equal(rInstall.ok, true, `Chord install of Assisted P3 failed: ${rInstall.gate.error}`);
+    assert.equal(rInstall.sessionStoreRetained, true, "Chord MUST retain tied session-store across Stage 3 commit");
+    const activeAfter = installHarness.inspectActive();
+    assert.equal(activeAfter.eventCount, 90);
+    assert.equal(activeAfter.sessionStoreAcquiredGen, 1);
+    assert.equal(activeAfter.worldGen, 4);
+    const projAfter = await installHarness.runPinned(({ sessionStore, contextProjector }) =>
+      contextProjector.project(sessionStore.events(), 12_000),
+    );
+    assert.deepEqual(projAfter.selectedIndices, [69, 88, 89], "Assisted P3 restores blinded tool pair [88,89]");
+  } finally {
+    await installHarness.dispose();
+  }
+
+  // Replay ancestry bug fix regression test:
+  // Direct boot against ROOT_SPEC MUST fail (references PrevSpec.UserCost),
+  // whereas replayExactPrefixUnderProjector with ancestorChain MUST succeed cleanly!
+  const directRootCheck = verifyProjectorCandidate({
+    prevSpecDfy: ROOT_SPEC.specDfy,
+    nextSpecDfy: assistedP3.spec.specDfy,
+    sourceTs: assistedP3.sourceTs,
+    proofDfy: assistedP3.proofDfy,
+  });
+  assert.equal(directRootCheck.ok, false, "Direct boot against ROOT_SPEC fails when ProveStrengthensPrev references PrevSpec.UserCost");
+  const replayFixFixture = createReleasePlanFixture();
+  try {
+    const rep = await replayExactPrefixUnderProjector({
+      prefixEvents: calibratedTurn3Prefix,
+      projectorCandidate: assistedP3,
+      ancestorChain: [
+        GEN0_RECENCY_SUFFIX,
+        trial2,
+        { candidate: pair4Winner, verifyOptions: { randomSeed: 1 } },
+      ],
+      workspace: replayFixFixture.workspace,
+      llm: createScriptedLlmClient(() => ({ text: "Verified ancestry replay.", toolCalls: [] })),
+      contextTokenBudget: 12_000,
+      maxSteps: 1,
+    });
+    assert.deepEqual(rep.initialSelectedIndices, [0, 2, 6, 13, 14]);
+    assert.equal(rep.initialUserEvent0Included, true);
+  } finally {
+    rmSync(replayFixFixture.workspaceDir, { recursive: true, force: true });
+  }
+
+  // Counterfactual Audit (Theorem 7): Pair 4 vs Assisted P3 across archived Stage 3 & Stage 2 histories
+  let s3Followups = 0;
+  let p4S3Feedback = 0;
+  let p3S3Feedback = 0;
+  let direct3aFollowups = 0;
+  let p4DirectTraces = 0;
+  let p3DirectTraces = 0;
+  let directBatchFits = 0;
+
+  for (const run of stage3Archive.runs as Array<{ outcome: any }>) {
+    const o = run.outcome;
+    const evs = o.finalSessionEvents as SessionEvent[];
+    for (let i = 1; i < o.calls.length; i++) {
+      const c = o.calls[i] as { totalEvents: number };
+      const snap = evs.slice(0, c.totalEvents);
+      const sel4 = pair4Fn(encodeLogForKernel(snap, 12_000));
+      const sel3 = assistedP3Fn(encodeLogForKernel(snap, 12_000));
+      s3Followups++;
+      if (sel4.some((idx) => snap[idx]!.kind === "tool_result")) p4S3Feedback++;
+      if (sel3.some((idx) => snap[idx]!.kind === "tool_result")) p3S3Feedback++;
+
+      if (o.condition === "3a_direct_overflowing_session") {
+        direct3aFollowups++;
+        const traceResultIdxs = snap
+          .filter((e) => e.kind === "tool_result")
+          .filter((e) => {
+            const callEv = snap.find((x) => x.kind === "tool_call" && x.toolCallId === e.toolCallId);
+            return callEv !== undefined && parseToolCallContent(callEv.content).name === "inspect_context_trace";
+          })
+          .map((e) => e.seq);
+        if (traceResultIdxs.some((idx) => sel4.includes(idx))) p4DirectTraces++;
+        if (traceResultIdxs.some((idx) => sel3.includes(idx))) p3DirectTraces++;
+
+        const prevStepStart = (o.calls[i - 1] as { totalEvents: number }).totalEvents;
+        const userTok = snap.filter((e) => e.kind === "user").reduce((a, e) => a + e.tokens, 0);
+        const batchTok = snap.slice(prevStepStart).reduce((a, e) => a + e.tokens, 0);
+        if (userTok + batchTok <= 12_000) directBatchFits++;
+      }
+    }
+  }
+
+  let s2Affordable = 0;
+  let p4S2AllUsersLatest = 0;
+  let p3S2AllUsersLatest = 0;
+  for (const pair of traceRec.pairResults as Array<{ armLatest5: any; armCall5: any }>) {
+    for (const arm of [pair.armLatest5, pair.armCall5]) {
+      const evs = arm.finalSessionEvents as SessionEvent[];
+      for (const c of arm.calls as Array<{ totalEvents: number }>) {
+        const snap = evs.slice(0, c.totalEvents);
+        const userIdxs = snap.filter((e) => e.kind === "user").map((e) => e.seq);
+        const lastResultIdx = [...snap].reverse().find((e) => e.kind === "tool_result")?.seq;
+        const lastCallIdx = lastResultIdx !== undefined ? lastResultIdx - 1 : undefined;
+        const userCost = userIdxs.reduce((acc, idx) => acc + snap[idx]!.tokens, 0);
+        const pairCost =
+          lastResultIdx !== undefined && lastCallIdx !== undefined
+            ? snap[lastCallIdx]!.tokens + snap[lastResultIdx]!.tokens
+            : 0;
+        if (userCost + pairCost <= 12_000) {
+          s2Affordable++;
+          const sel4 = pair4Fn(encodeLogForKernel(snap, 12_000));
+          const sel3 = assistedP3Fn(encodeLogForKernel(snap, 12_000));
+          if (userIdxs.every((u) => sel4.includes(u)) && lastResultIdx !== undefined && sel4.includes(lastResultIdx)) {
+            p4S2AllUsersLatest++;
+          }
+          if (userIdxs.every((u) => sel3.includes(u)) && lastResultIdx !== undefined && sel3.includes(lastResultIdx)) {
+            p3S2AllUsersLatest++;
+          }
+        }
+      }
+    }
+  }
+
+  assert.equal(s3Followups, 37);
+  assert.equal(p4S3Feedback, 14);
+  assert.equal(p3S3Feedback, 37);
+  assert.equal(s2Affordable, 58);
+  assert.equal(p4S2AllUsersLatest, 0);
+  assert.equal(p3S2AllUsersLatest, 58);
+  assert.equal(direct3aFollowups, 10);
+  assert.equal(p4DirectTraces, 0);
+  assert.equal(p3DirectTraces, 0);
+  assert.equal(directBatchFits, 10);
+
+  console.log(
+    `[9] Theorem 7 (Human-Assisted Stage 3 Proof Completion + Counterfactual Audit + Replay Fix) VERIFIED:\n` +
+      `    Byte-identical sourceTs & specDfy verified on default seed 0 (${p3Gate1.durationMs}ms), installed on Chord retaining 90/90 events ([69] -> [69,88,89]).\n` +
+      `    Ancestry replay fix verified: direct ROOT_SPEC rejected, ancestorChain replay succeeded ([0,2,6,13,14]).\n` +
+      `    Stage 3 follow-up calls receiving tool feedback:         Pair 4 = ${p4S3Feedback}/${s3Followups}, Assisted P3 = ${p3S3Feedback}/${s3Followups}\n` +
+      `    Stage 2 snapshots (all users + latest affordable pair):  Pair 4 = ${p4S2AllUsersLatest}/${s2Affordable},  Assisted P3 = ${p3S2AllUsersLatest}/${s2Affordable}\n` +
+      `    Direct 3A diagnostic traces retained (parallel batch):   Pair 4 = ${p4DirectTraces}/${direct3aFollowups},  Assisted P3 = ${p3DirectTraces}/${direct3aFollowups} (entire batch fits in ${directBatchFits}/${direct3aFollowups}!)`,
   );
 
   console.log("\nALL RETENTION & GATE HARDENING CHECKS PASSED.");

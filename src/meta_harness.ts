@@ -284,15 +284,21 @@ export class MetaChordHarness {
     return this.history[this.history.length - 1]!;
   }
 
-  async boot(gen0: ProjectorCandidate): Promise<RevisionOutcome> {
+  async boot(
+    gen0: ProjectorCandidate,
+    verifyOptions?: { timeoutMs?: number; verificationTimeLimitSec?: number; randomSeed?: number },
+  ): Promise<RevisionOutcome> {
     return this.withLifecycleLock(async () => {
       if (this.history.length > 0) throw new Error("Already booted");
-      const gate1 = verifyProjectorCandidate({
-        prevSpecDfy: ROOT_SPEC.specDfy,
-        nextSpecDfy: gen0.spec.specDfy,
-        sourceTs: gen0.sourceTs,
-        proofDfy: gen0.proofDfy,
-      });
+      const gate1 = verifyProjectorCandidate(
+        {
+          prevSpecDfy: ROOT_SPEC.specDfy,
+          nextSpecDfy: gen0.spec.specDfy,
+          sourceTs: gen0.sourceTs,
+          proofDfy: gen0.proofDfy,
+        },
+        verifyOptions,
+      );
       if (!gate1.ok) {
         return {
           ok: false,
@@ -631,6 +637,11 @@ export class MetaChordHarness {
       eventCount: store.events().length,
       rollbackDepth: this.history.length - 1,
     };
+  }
+
+  /** Returns the verified ancestry of committed candidates from Gen 0 up to the active generation. */
+  verifiedHistory(): readonly ProjectorCandidate[] {
+    return this.history.map((h) => h.candidate);
   }
 
   async dispose(): Promise<void> {

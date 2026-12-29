@@ -423,6 +423,7 @@ async function main() {
       const repT2 = await replayExactPrefixUnderProjector({
         prefixEvents: preWriteTrace.sessionSnapshotBeforeCall,
         projectorCandidate: trial2,
+        ancestorChain: [GEN0_RECENCY_SUFFIX],
         workspace: replayWsTrial2.workspace,
         llm,
         contextTokenBudget: CONTEXT_BUDGET,
@@ -431,6 +432,7 @@ async function main() {
       const repS2 = await replayExactPrefixUnderProjector({
         prefixEvents: preWriteTrace.sessionSnapshotBeforeCall,
         projectorCandidate: stage2Candidate,
+        ancestorChain: [GEN0_RECENCY_SUFFIX, trial2],
         workspace: replayWsStage2.workspace,
         llm,
         contextTokenBudget: CONTEXT_BUDGET,

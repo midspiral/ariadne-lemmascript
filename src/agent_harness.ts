@@ -506,15 +506,37 @@ export class MetaChordAgent {
   }
 }
 
+export type ReplayAncestorEntry =
+  | ProjectorCandidate
+  | {
+      readonly candidate: ProjectorCandidate;
+      readonly verifyOptions?: { timeoutMs?: number; verificationTimeLimitSec?: number; randomSeed?: number };
+    };
+
+function normalizeAncestorEntry(entry: ReplayAncestorEntry): {
+  readonly candidate: ProjectorCandidate;
+  readonly verifyOptions?: { timeoutMs?: number; verificationTimeLimitSec?: number; randomSeed?: number };
+} {
+  return "candidate" in entry ? entry : { candidate: entry };
+}
+
 /**
  * Reviewer's Exact Causal Prefix Replay:
  * Replays the EXACT `SessionEvent[]` prefix captured immediately before Turn 2's failing
- * model call (with ZERO intervening Turn 3 diagnostic conversation) on a fresh workspace copy
+ * model call (with ZERO intervening diagnostic conversation) on a fresh workspace copy
  * under `projectorCandidate`, executing the live LLM's tool calls to completion.
+ *
+ * When `ancestorChain` is provided (e.g. `[GEN0, trial2, pair4]`), the replay harness boots
+ * `ancestorChain[0]` against `ROOT_SPEC`, ratchets through every ancestor in order, and then
+ * installs `projectorCandidate` against its actual predecessor's `PrevSpec`. This prevents
+ * false replay failures when a multi-generation revision's `ProveStrengthensPrev` references
+ * helper definitions from its predecessor's `PrevSpec` rather than `ROOT_SPEC`.
  */
 export async function replayExactPrefixUnderProjector(options: {
   prefixEvents: readonly SessionEvent[];
   projectorCandidate: ProjectorCandidate;
+  ancestorChain?: readonly ReplayAncestorEntry[];
+  verifyOptions?: { timeoutMs?: number; verificationTimeLimitSec?: number; randomSeed?: number };
   workspace: ConfinedWorkspace;
   llm: LlmClient;
   contextTokenBudget: number;
@@ -526,11 +548,39 @@ export async function replayExactPrefixUnderProjector(options: {
   readonly wroteAudit: boolean;
 }> {
   const replayHarness = new MetaChordHarness({ sessionId: "causal-prefix-replay" });
-  const boot = await replayHarness.boot(options.projectorCandidate);
-  if (!boot.ok) {
-    throw new Error(`Prefix replay failed to boot projector ${options.projectorCandidate.id}: ${boot.gate.error}`);
-  }
   try {
+    if (options.ancestorChain && options.ancestorChain.length > 0) {
+      const normalized = options.ancestorChain.map(normalizeAncestorEntry);
+      const first = normalized[0]!;
+      const boot = await replayHarness.boot(first.candidate, first.verifyOptions);
+      if (!boot.ok) {
+        throw new Error(
+          `Prefix replay failed to boot ancestor ${first.candidate.id}: ${boot.gate.error}`,
+        );
+      }
+      for (const anc of normalized.slice(1)) {
+        const step = await replayHarness.proposeRevision(anc.candidate, anc.verifyOptions);
+        if (!step.ok) {
+          throw new Error(
+            `Prefix replay failed to ratchet ancestor ${anc.candidate.id}: ${step.gate.error}`,
+          );
+        }
+      }
+      const install = await replayHarness.proposeRevision(
+        options.projectorCandidate,
+        options.verifyOptions,
+      );
+      if (!install.ok) {
+        throw new Error(
+          `Prefix replay failed to install projector ${options.projectorCandidate.id} onto predecessor ${replayHarness.inspectActive().projectorId}: ${install.gate.error}`,
+        );
+      }
+    } else {
+      const boot = await replayHarness.boot(options.projectorCandidate, options.verifyOptions);
+      if (!boot.ok) {
+        throw new Error(`Prefix replay failed to boot projector ${options.projectorCandidate.id}: ${boot.gate.error}`);
+      }
+    }
     let initialSelectedIndices: number[] = [];
     let initialUserEvent0Included = false;
     let finalText = "";

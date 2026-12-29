@@ -538,6 +538,11 @@ async function evaluateStage3Winner(options: {
       const rep = await replayExactPrefixUnderProjector({
         prefixEvents: turn3Prefix,
         projectorCandidate: cand,
+        ancestorChain: [
+          GEN0_RECENCY_SUFFIX,
+          trial2,
+          { candidate: pair4Candidate, verifyOptions: { randomSeed: 1 } },
+        ],
         workspace: ws.workspace,
         llm: options.llm,
         contextTokenBudget: b,

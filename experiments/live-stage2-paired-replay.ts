@@ -244,6 +244,7 @@ async function evaluateCommittedWinner(options: {
     const rep = await replayExactPrefixUnderProjector({
       prefixEvents: armRun.reconstructed.turn3FailingPrefix,
       projectorCandidate: cand,
+      ancestorChain: [GEN0_RECENCY_SUFFIX, trial2],
       workspace: wsRep.workspace,
       llm,
       contextTokenBudget: budget,
